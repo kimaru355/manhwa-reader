@@ -3,6 +3,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { markRead } from '../lib/updatesStore';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { EmptyState } from '../components/EmptyState';
@@ -124,6 +125,7 @@ export default function Novel() {
         setParas(p);
         scroll.current?.scrollTo({ y: 0, animated: false });
         saveProgress({ series, chapterId: chapter.id, chapterName: chapter.name, page: 1, total: 1 });
+        markRead(series.key, chapter.id);
       })
       .catch((e) => {
         if (!alive) return;

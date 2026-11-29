@@ -1,6 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useMemo, useState } from 'react';
+import { useFocusEffect } from 'expo-router';
+import { useCallback, useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   KeyboardAvoidingView,
   Modal,
@@ -26,11 +28,13 @@ import {
 } from '../lib/listCategories';
 import { useTheme, type Theme } from '../lib/theme';
 import type { Series } from '../lib/types';
+import { newChapterCount, updatesCategoryId } from '../lib/updates';
+import { checkUpdates, readSetOf, useUpdatesState } from '../lib/updatesStore';
 import { useSelection } from '../lib/useSelection';
 import { Chip, ChipRow, chipBox } from './ChipRow';
 import { EmptyState } from './EmptyState';
 import { SelectBar, SelectButton } from './SelectBar';
-import { SeriesGrid } from './SeriesGrid';
+import { SeriesGrid, StaticGrid } from './SeriesGrid';
 
 /** Asking for a name: a new category (optionally for a title that should go straight into it) or a rename. */
 type Naming = { mode: 'new'; forKey?: string } | { mode: 'rename'; category: ListCategory };
@@ -56,6 +60,25 @@ export function ShelfView({ shelf, items, empty }: { shelf: Shelf; items: Series
   const counts = useMemo(() => countByCategory(items, lib.categories, shelf), [items, lib.categories, shelf]);
   const assignTitle = assignKey ? items.find((s) => s.key === assignKey) : undefined;
 
+  // The "Updates" category: titles followed for new chapters.
+  const updId = updatesCategoryId(lib.categories, shelf);
+  const followed = useMemo(() => (updId ? filterByCategory(items, lib.categories, shelf, updId) : []), [items, lib.categories, shelf, updId]);
+  const updates = useUpdatesState();
+  const newOf = (s: Series) => {
+    const tr = updates.tracks[s.key];
+    return newChapterCount(tr?.ids, readSetOf(updates, s.key), tr, lib.getProgress(s.key)?.chapterId);
+  };
+  const withNews = followed.filter((s) => newOf(s) > 0);
+  const followedKeys = followed.map((s) => s.key).join('|');
+
+  // Visiting the list checks the followed titles that haven't been checked for a while.
+  useFocusEffect(
+    useCallback(() => {
+      if (followed.length) checkUpdates(followed);
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [followedKeys]),
+  );
+
   if (items.length === 0) return empty;
 
   const chip = (key: string, label: string, on: boolean, onPress: () => void, onLongPress?: () => void) => (
@@ -79,6 +102,13 @@ export function ShelfView({ shelf, items, empty }: { shelf: Shelf; items: Series
     ]);
 
   const activeName = cats.find((c) => c.id === active)?.name;
+
+  const updateLine = (s: Series, n: number) => {
+    const tr = updates.tracks[s.key];
+    if (tr?.error && !tr.ids?.length) return "Couldn't check";
+    if (n) return `${n} new${tr?.latestName ? ` · ${tr.latestName}` : ''}`;
+    return tr?.latestName ? `Up to date · ${tr.latestName}` : tr?.checkedAt ? 'Up to date' : 'Not checked yet';
+  };
 
   const removeMany = (keys: string[]) => {
     const byKey = new Map(items.map((s) => [s.key, s]));
@@ -104,7 +134,7 @@ export function ShelfView({ shelf, items, empty }: { shelf: Shelf; items: Series
         {cats.map((c) =>
           chip(
             c.id,
-            `${c.name} (${counts[c.id] ?? 0})`,
+            `${c.name} (${counts[c.id] ?? 0})${c.id === updId && withNews.length ? ` · ${withNews.length} new` : ''}`,
             active === c.id,
             () => setSelected(c.id),
             () => setMenuFor(c),
@@ -131,6 +161,23 @@ export function ShelfView({ shelf, items, empty }: { shelf: Shelf; items: Series
       <SeriesGrid
         data={shown}
         selection={sel}
+        news={updId ? (s) => (followed.includes(s) ? newOf(s) : 0) : undefined}
+        sub={active && active === updId ? (s) => updateLine(s, newOf(s)) : undefined}
+        header={
+          active && active === updId && !sel.on && shown.length ? (
+            <UpdatesHeader
+              t={t}
+              titles={followed}
+              withNews={withNews}
+              lastChecked={Math.min(...followed.map((s) => updates.tracks[s.key]?.checkedAt ?? 0))}
+              checking={updates.checking}
+              onCheck={() => checkUpdates(followed, true)}
+              newOf={newOf}
+              line={(s) => updateLine(s, newOf(s))}
+              onLongPress={setAssignKey}
+            />
+          ) : undefined
+        }
         onLongPress={setAssignKey}
         empty={
           <EmptyState
@@ -220,6 +267,71 @@ export function ShelfView({ shelf, items, empty }: { shelf: Shelf; items: Series
           </>
         ) : null}
       </Sheet>
+    </View>
+  );
+}
+
+const ago = (ms: number) => {
+  const m = Math.round((Date.now() - ms) / 60000);
+  if (m < 1) return 'just now';
+  if (m < 60) return `${m} min ago`;
+  const h = Math.round(m / 60);
+  return h < 24 ? `${h} h ago` : `${Math.round(h / 24)} d ago`;
+};
+
+/** Top of the Updates category: the Check button, then the titles with new chapters, then the heading for all. */
+function UpdatesHeader({
+  t,
+  titles,
+  withNews,
+  lastChecked,
+  checking,
+  onCheck,
+  newOf,
+  line,
+  onLongPress,
+}: {
+  t: Theme;
+  titles: Series[];
+  withNews: Series[];
+  lastChecked: number;
+  checking: { done: number; total: number } | null;
+  onCheck: () => void;
+  newOf: (s: Series) => number;
+  line: (s: Series) => string;
+  onLongPress: (key: string) => void;
+}) {
+  return (
+    <View style={styles.updates}>
+      <Pressable
+        onPress={onCheck}
+        disabled={!!checking}
+        style={[styles.check, { backgroundColor: t.accent, opacity: checking ? 0.7 : 1 }]}
+        accessibilityLabel="Check for new chapters"
+      >
+        {checking ? <ActivityIndicator color="#fff" size="small" /> : <Ionicons name="refresh" size={18} color="#fff" />}
+        <Text style={{ color: '#fff', fontWeight: '600', fontSize: 15 }}>
+          {checking ? `Checking ${checking.done} of ${checking.total}…` : 'Check updates'}
+        </Text>
+      </Pressable>
+      <Text style={[styles.checked, { color: t.sub }]}>
+        {titles.length} followed title{titles.length === 1 ? '' : 's'}
+        {lastChecked ? ` · checked ${ago(lastChecked)}` : ''}. Opening a chapter marks it read.
+      </Text>
+
+      {withNews.length ? (
+        <>
+          <Text style={[styles.section, { color: t.text }]}>New updates ({withNews.length})</Text>
+          <StaticGrid data={withNews} news={newOf} sub={line} onLongPress={onLongPress} />
+        </>
+      ) : null}
+      <Text style={[styles.section, { color: t.text }]}>All ({titles.length})</Text>
+      {!withNews.length ? (
+        <View style={[styles.caught, { backgroundColor: t.card }]}>
+          <Ionicons name="checkmark-circle" size={18} color={t.accent} />
+          <Text style={{ color: t.text, fontSize: 14 }}>You are all caught up</Text>
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -358,6 +470,11 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   chips: { paddingTop: 10 },
   add: { ...chipBox, flexDirection: 'row', gap: 4, paddingHorizontal: 14, borderRadius: 18, borderWidth: StyleSheet.hairlineWidth, backgroundColor: 'transparent' },
+  updates: { gap: 8, marginBottom: 10 },
+  check: { flexDirection: 'row', gap: 8, alignItems: 'center', justifyContent: 'center', borderRadius: 12, paddingVertical: 12 },
+  checked: { fontSize: 12, textAlign: 'center' },
+  section: { fontSize: 16, fontWeight: '700', marginTop: 8 },
+  caught: { flexDirection: 'row', alignItems: 'center', gap: 8, borderRadius: 10, padding: 10 },
   hintRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingRight: 14, gap: 8 },
   hint: { flex: 1, fontSize: 12, paddingHorizontal: 14, paddingTop: 6 },
   backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)' },

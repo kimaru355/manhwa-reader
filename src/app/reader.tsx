@@ -22,6 +22,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { BookmarksSheet } from '../components/BookmarksSheet';
 import { Comments } from '../components/Comments';
+import { markRead } from '../lib/updatesStore';
 import { PageSlider } from '../components/PageSlider';
 import { StatusPill } from '../components/StatusPill';
 import { useAccount } from '../lib/account';
@@ -238,6 +239,12 @@ export default function Reader() {
   }, [page, ready]);
 
   const retryPage = (i: number) => loaderRef.current?.retry(i);
+
+  // Opening a chapter marks it read (for "caught up" in the Updates category).
+  useEffect(() => {
+    if (series && chapter) markRead(series.key, chapter.id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [series?.key, chapter?.id]);
 
   useEffect(() => {
     if (!series || !chapter || !tracking.current || !total) return;

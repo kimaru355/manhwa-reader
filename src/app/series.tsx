@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router, useLocalSearchParams } from 'expo-router';
-import { Fragment, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -32,6 +32,9 @@ import { openReader, parseRef, useChapters, useCommunityBookmarks } from '../lib
 import { getSource } from '../lib/sources';
 import { useTheme } from '../lib/theme';
 import type { Bookmark, Chapter } from '../lib/types';
+import { newChapterCount } from '../lib/updates';
+import { markAllRead, noteChapters, readSetOf, useUpdatesState } from '../lib/updatesStore';
+import { useFollow } from '../lib/useFollow';
 
 /** Chapters drawn in the chapter window at first, and added each time its end comes near. */
 const WINDOW_STEP = 60;
@@ -52,6 +55,19 @@ export default function SeriesDetail() {
   const [drawn, setDrawn] = useState({ key: '', count: WINDOW_STEP });
   const account = useAccount();
   const communityMarks = useCommunityBookmarks(series);
+  const follow = useFollow();
+  const updates = useUpdatesState();
+  const followed = series ? follow.isFollowed(series.key) : false;
+
+  // A followed title's chapter list is saved whenever it loads, so the Updates list stays current.
+  const lastId = chapters[chapters.length - 1]?.id;
+  useEffect(() => {
+    if (series && followed && !offline && chapters.length) {
+      noteChapters(series.key, chapters.map((c) => c.id), chapters[chapters.length - 1]?.name);
+    }
+    // Runs when the list (its newest chapter) or the follow changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [series?.key, followed, offline, lastId, chapters.length]);
 
   if (!series) {
     return (
@@ -85,9 +101,21 @@ export default function SeriesDetail() {
   const textOnly = getSource(series.source)?.kind === 'text';
   const sourceName = getSource(series.source)?.name ?? series.source;
 
+  const readSet = readSetOf(updates, series.key);
+  const track = updates.tracks[series.key];
+  const fresh = followed ? newChapterCount(chapters.map((c) => c.id), readSet, track, progress?.chapterId) : 0;
+  const firstNew = fresh ? chapters.length - fresh : -1;
+
+  const markCaughtUp = () =>
+    Alert.alert('Mark all chapters read?', 'Use this when you have read them somewhere else. Titles you follow then show as caught up.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Mark read', onPress: () => markAllRead(series.key, chapters.map((c) => c.id)) },
+    ]);
+
   const renderChapter = ({ item: { c, i } }: { item: (typeof rows)[number] }) => {
     const current = resumeIdx === i;
-    const read = resumeIdx >= 0 && i < resumeIdx;
+    const read = readSet.has(c.id) || (resumeIdx >= 0 && i < resumeIdx);
+    const isNew = firstNew >= 0 && i >= firstNew;
     const marks = marksByChapter.get(c.id) ?? [];
     const authorMarks = authorByChapter.get(c.id) ?? [];
     const crowd = communityByChapter.get(c.id) ?? [];
@@ -103,8 +131,9 @@ export default function SeriesDetail() {
         onLongPress={saved ? () => confirmDeleteChapter(c.id, c.name) : undefined}
       >
         <View style={styles.chapterText}>
-          <Text numberOfLines={1} style={[styles.chapterName, { color: read ? t.sub : t.text }]}>
+          <Text numberOfLines={1} style={[styles.chapterName, { color: read && !current ? t.sub : t.text }]}>
             {c.name}
+            {isNew ? <Text style={{ color: t.accent, fontSize: 11, fontWeight: '700' }}>{'  NEW'}</Text> : null}
           </Text>
           {notes ? (
             <Text numberOfLines={1} style={[styles.chapterNote, { color: t.accent }]}>
@@ -339,6 +368,12 @@ export default function SeriesDetail() {
 
       <View style={styles.listHead}>
         <Text style={[styles.listTitle, { color: t.text }]}>Chapters</Text>
+        {chapters.length && chapters.some((c) => !readSet.has(c.id)) ? (
+          <Pressable style={styles.sort} onPress={markCaughtUp} hitSlop={6}>
+            <Ionicons name="checkmark-done" size={16} color={t.sub} />
+            <Text style={{ color: t.sub }}>Mark all read</Text>
+          </Pressable>
+        ) : null}
         <Pressable style={styles.sort} onPress={() => setNewestFirst((v) => !v)}>
           <Ionicons name={newestFirst ? 'arrow-down' : 'arrow-up'} size={16} color={t.sub} />
           <Text style={{ color: t.sub }}>{newestFirst ? 'Newest first' : 'Oldest first'}</Text>
@@ -393,6 +428,14 @@ export default function SeriesDetail() {
         <Text numberOfLines={1} style={[styles.barTitle, { color: t.text }]}>
           {series.title}
         </Text>
+        <Pressable
+          hitSlop={10}
+          onPress={() => (followed ? follow.unfollow(series) : follow.follow(series, offline ? [] : chapters))}
+          accessibilityLabel={followed ? 'Stop following new chapters' : 'Follow new chapters'}
+          accessibilityState={{ checked: followed }}
+        >
+          <Ionicons name={followed ? 'notifications' : 'notifications-outline'} size={25} color={followed ? t.accent : t.text} />
+        </Pressable>
         <Pressable hitSlop={10} onPress={() => toggleWishlist(series)}>
           <Ionicons name={wished ? 'star' : 'star-outline'} size={26} color={wished ? t.accent : t.text} />
         </Pressable>
