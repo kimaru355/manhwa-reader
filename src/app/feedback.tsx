@@ -4,15 +4,14 @@ import { router } from 'expo-router';
 import { useState } from 'react';
 import {
   ActivityIndicator,
-  KeyboardAvoidingView,
   Platform,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native';
+import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAccount } from '../lib/account';
@@ -68,7 +67,7 @@ export default function Feedback() {
   const field = [styles.input, { backgroundColor: t.card, color: t.text }];
 
   return (
-    <KeyboardAvoidingView style={[styles.flex, { backgroundColor: t.bg }]} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <View style={[styles.flex, { backgroundColor: t.bg }]}>
       <View style={[styles.bar, { paddingTop: insets.top + 4 }]}>
         <Pressable hitSlop={12} onPress={() => router.back()} accessibilityLabel="Back">
           <Ionicons name="chevron-back" size={26} color={t.text} />
@@ -76,7 +75,7 @@ export default function Feedback() {
         <Text style={[styles.barTitle, { color: t.text }]}>Feedback</Text>
         <View style={{ width: 26 }} />
       </View>
-      <ScrollView contentContainerStyle={[styles.wrap, { paddingBottom: insets.bottom + 24 }]} keyboardShouldPersistTaps="handled">
+      <KeyboardAwareScrollView bottomOffset={24} contentContainerStyle={[styles.wrap, { paddingBottom: insets.bottom + 24 }]} keyboardShouldPersistTaps="handled">
         {sent ? (
           <View style={[styles.card, { backgroundColor: t.card }]}>
             <Ionicons name="checkmark-circle" size={36} color={t.accent} />
@@ -168,8 +167,8 @@ export default function Feedback() {
             </Pressable>
           </>
         )}
-      </ScrollView>
-    </KeyboardAvoidingView>
+      </KeyboardAwareScrollView>
+    </View>
   );
 }
 

@@ -6,14 +6,13 @@ import {
   Alert,
   AppState,
   FlatList,
-  KeyboardAvoidingView,
-  Platform,
   Pressable,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native';
+import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ChipRow } from '../components/ChipRow';
@@ -190,7 +189,7 @@ export default function Chat() {
   const shown = [...items].reverse();
 
   return (
-    <KeyboardAvoidingView style={[styles.flex, { backgroundColor: t.bg }]} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <KeyboardAvoidingView style={[styles.flex, { backgroundColor: t.bg }]} behavior="padding">
       <View style={[styles.bar, { paddingTop: insets.top + 4 }]}>
         <Pressable hitSlop={12} onPress={() => router.back()} accessibilityLabel="Back">
           <Ionicons name="chevron-back" size={26} color={t.text} />

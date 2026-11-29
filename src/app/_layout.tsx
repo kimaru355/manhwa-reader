@@ -1,5 +1,6 @@
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
+import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { Pressable, Text, View } from 'react-native';
 
 import { UpdateCheck } from '../components/UpdateCheck';
@@ -23,6 +24,8 @@ export function ErrorBoundary({ retry }: { error: Error; retry: () => Promise<vo
 
 export default function RootLayout() {
   return (
+    // Moves inputs above the keyboard on Android, where the edge-to-edge window no longer shrinks for it.
+    <KeyboardProvider>
     <LibraryProvider>
       <AccountProvider>
       <RecsProvider>
@@ -44,5 +47,6 @@ export default function RootLayout() {
       </RecsProvider>
       </AccountProvider>
     </LibraryProvider>
+    </KeyboardProvider>
   );
 }

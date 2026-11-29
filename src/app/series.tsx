@@ -15,6 +15,7 @@ import {
   type NativeScrollEvent,
   type NativeSyntheticEvent,
 } from 'react-native';
+import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ChapterRangeSheet, type RangeMode } from '../components/ChapterRangeSheet';
@@ -446,6 +447,8 @@ export default function SeriesDetail() {
 
       <FlatList
         data={[] as never[]}
+        // Keeps the comment box above the keyboard while typing.
+        renderScrollComponent={(props) => <KeyboardAwareScrollView {...props} bottomOffset={16} />}
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={{ paddingBottom: insets.bottom + 16 }}
         ListHeaderComponent={

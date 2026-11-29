@@ -2,8 +2,9 @@ import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { markRead } from '../lib/updatesStore';
+import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { EmptyState } from '../components/EmptyState';
@@ -36,7 +37,7 @@ export default function Novel() {
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [size, setSize] = useState(18);
-  const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const scroll = useRef<React.ComponentRef<typeof KeyboardAwareScrollView>>(null);
   const [aloudOpen, setAloudOpen] = useState(false);
   const [listOpen, setListOpen] = useState(false);
   // Where each paragraph sits in the scroll content, and the view, for following along.
@@ -201,8 +202,9 @@ export default function Novel() {
           <ActivityIndicator color={t.accent} size="large" />
         </View>
       ) : (
-        <ScrollView
+        <KeyboardAwareScrollView
           ref={scroll}
+          bottomOffset={16}
           contentContainerStyle={[styles.body, { paddingBottom: chapters.length || aloudOpen ? 24 : insets.bottom + 24 }]}
           scrollEventThrottle={100}
           onScroll={(e) => {
@@ -243,7 +245,7 @@ export default function Novel() {
           {series && chapter ? (
             <Comments source={series.source} seriesId={series.id} chapterId={chapter.id} title="Chapter comments" />
           ) : null}
-        </ScrollView>
+        </KeyboardAwareScrollView>
       )}
 
       {!aloudOpen && chapters.length ? (

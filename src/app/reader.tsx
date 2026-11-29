@@ -18,6 +18,7 @@ import {
   type NativeScrollEvent,
   type NativeSyntheticEvent,
 } from 'react-native';
+import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { BookmarksSheet } from '../components/BookmarksSheet';
@@ -355,6 +356,8 @@ An admin reviews it before anyone else sees it.`, [
         <FlatList
           key={`${chapter.id}-${attempt}`}
           ref={listRef}
+          // Keeps the chapter comment box (at the end) above the keyboard while typing.
+          renderScrollComponent={(props) => <KeyboardAwareScrollView {...props} bottomOffset={16} />}
           data={pages}
           keyExtractor={(_, i) => String(i)}
           initialScrollIndex={Math.min(Math.max(startPage - 1, 0), pages.length - 1)}

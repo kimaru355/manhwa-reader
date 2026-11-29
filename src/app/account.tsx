@@ -1,9 +1,11 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { UsernameCard } from '../components/UsernameCard';
 import { useAccount, type UserRecommendation } from '../lib/account';
 import { mySuggestions, resubmitSuggestion, withdrawSuggestion, type Suggestion } from '../lib/community';
 import { friendly } from '../lib/errors';
@@ -121,7 +123,7 @@ export default function Account() {
         <View style={{ width: 26 }} />
       </View>
 
-      <ScrollView contentContainerStyle={[styles.wrap, { paddingBottom: insets.bottom + 24 }]} keyboardShouldPersistTaps="handled">
+      <KeyboardAwareScrollView bottomOffset={24} keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.wrap, { paddingBottom: insets.bottom + 24 }]}>
         {!acc.enabled ? (
           <Text style={[styles.hint, { color: t.sub }]}>
             Accounts aren’t available in this version of the app yet. Everything else works without one.
@@ -145,6 +147,8 @@ export default function Account() {
             <Text style={[styles.hint, { color: t.sub }]}>
               Your bookmarks, favorites and wishlist are saved to your account and shared across your devices.
             </Text>
+
+            <UsernameCard />
 
             <View style={styles.pair}>
               <Pressable onPress={() => acc.syncNow()} style={[styles.secondary, styles.flex, { borderColor: t.border }]}>
@@ -295,7 +299,7 @@ export default function Account() {
             </Pressable>
           </>
         )}
-      </ScrollView>
+      </KeyboardAwareScrollView>
     </View>
   );
 }

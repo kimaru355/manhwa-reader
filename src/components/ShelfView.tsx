@@ -69,6 +69,8 @@ export function ShelfView({ shelf, items, empty }: { shelf: Shelf; items: Series
     return newChapterCount(tr?.ids, readSetOf(updates, s.key), tr, lib.getProgress(s.key)?.chapterId);
   };
   const withNews = followed.filter((s) => newOf(s) > 0);
+  // New (unread) chapters across every followed title: the number the Updates chip shows.
+  const totalNew = followed.reduce((n, s) => n + newOf(s), 0);
   const followedKeys = followed.map((s) => s.key).join('|');
 
   // Visiting the list checks the followed titles that haven't been checked for a while.
@@ -134,7 +136,7 @@ export function ShelfView({ shelf, items, empty }: { shelf: Shelf; items: Series
         {cats.map((c) =>
           chip(
             c.id,
-            `${c.name} (${counts[c.id] ?? 0})${c.id === updId && withNews.length ? ` · ${withNews.length} new` : ''}`,
+            c.id === updId ? `${c.name} (${totalNew})` : `${c.name} (${counts[c.id] ?? 0})`,
             active === c.id,
             () => setSelected(c.id),
             () => setMenuFor(c),
@@ -169,6 +171,7 @@ export function ShelfView({ shelf, items, empty }: { shelf: Shelf; items: Series
               t={t}
               titles={followed}
               withNews={withNews}
+              totalNew={totalNew}
               lastChecked={Math.min(...followed.map((s) => updates.tracks[s.key]?.checkedAt ?? 0))}
               checking={updates.checking}
               onCheck={() => checkUpdates(followed, true)}
@@ -284,6 +287,7 @@ function UpdatesHeader({
   t,
   titles,
   withNews,
+  totalNew,
   lastChecked,
   checking,
   onCheck,
@@ -294,6 +298,7 @@ function UpdatesHeader({
   t: Theme;
   titles: Series[];
   withNews: Series[];
+  totalNew: number;
   lastChecked: number;
   checking: { done: number; total: number } | null;
   onCheck: () => void;
@@ -319,19 +324,17 @@ function UpdatesHeader({
         {lastChecked ? ` · checked ${ago(lastChecked)}` : ''}. Opening a chapter marks it read.
       </Text>
 
+      {/* Always shown, so "nothing new" is as clear as "something new". */}
+      <Text style={[styles.section, { color: t.text }]}>New chapters ({totalNew})</Text>
       {withNews.length ? (
-        <>
-          <Text style={[styles.section, { color: t.text }]}>New updates ({withNews.length})</Text>
-          <StaticGrid data={withNews} news={newOf} sub={line} onLongPress={onLongPress} />
-        </>
-      ) : null}
-      <Text style={[styles.section, { color: t.text }]}>All ({titles.length})</Text>
-      {!withNews.length ? (
+        <StaticGrid data={withNews} news={newOf} sub={line} onLongPress={onLongPress} />
+      ) : (
         <View style={[styles.caught, { backgroundColor: t.card }]}>
           <Ionicons name="checkmark-circle" size={18} color={t.accent} />
           <Text style={{ color: t.text, fontSize: 14 }}>You are all caught up</Text>
         </View>
-      ) : null}
+      )}
+      <Text style={[styles.section, { color: t.text }]}>All ({titles.length})</Text>
     </View>
   );
 }

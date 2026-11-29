@@ -1,8 +1,9 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
+import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AppUpdateCard } from '../components/AppUpdateCard';
@@ -147,7 +148,7 @@ export default function Settings() {
         <Text style={[styles.barTitle, { color: t.text }]}>Settings</Text>
         <View style={{ width: 26 }} />
       </View>
-      <ScrollView contentContainerStyle={[styles.wrap, { paddingBottom: insets.bottom + 24 }]}>
+      <KeyboardAwareScrollView bottomOffset={24} keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.wrap, { paddingBottom: insets.bottom + 24 }]}>
         {/* ---------------------------------------------------------------- Account & sync */}
         {account.enabled ? (
           <>
@@ -420,7 +421,7 @@ export default function Settings() {
           <Ionicons name="folder-open-outline" size={18} color={t.text} />
           <Text style={{ color: t.text, fontSize: 15 }}>{lib.backupDir ? 'Change backup folder' : 'Choose backup folder'}</Text>
         </Pressable>
-      </ScrollView>
+      </KeyboardAwareScrollView>
     </View>
   );
 }
