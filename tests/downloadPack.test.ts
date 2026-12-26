@@ -40,3 +40,14 @@ test('anything else is rejected, and broken chapters are left out', () => {
   const back = unpackSeries({ ...item, chapters: [{ id: 'x' }, item.chapters[2]] });
   assert.deepEqual(back?.chapters, [item.chapters[2]]);
 });
+
+test('chapters that are page ranges of one PDF read back the same', () => {
+  const book = `${base}book.pdf`;
+  const inPdf = (id: string, from: number) => ({ id, name: `Chapter ${id}`, files: ['book.pdf'], ts: 1, uris: [book], pdf: { from, count: 100, shared: true as const } });
+  const title: DownloadedSeries = {
+    series: { key: 'imported:t-1', source: 'imported', id: 't-1', title: 'Mine', category: 'novel' },
+    dir: base,
+    chapters: [inPdf('1', 0), inPdf('2', 100)],
+  };
+  assert.deepEqual(unpackSeries(JSON.parse(JSON.stringify(packSeries(title)))), title);
+});

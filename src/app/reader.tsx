@@ -10,6 +10,7 @@ import {
   FlatList,
   Image as RNImage,
   Modal,
+  PixelRatio,
   Pressable,
   StyleSheet,
   Text,
@@ -31,10 +32,12 @@ import { submitBookmark } from '../lib/community';
 import { pageUris, useDownloads } from '../lib/downloads';
 import { friendly, FriendlyError, toastError } from '../lib/errors';
 import { chapterDir, downloadFile, fileExists, markDone, pageName, pruneTemp, readDone, removeDir } from '../lib/files';
+import { isImported } from '../lib/imported';
 import { useLibrary } from '../lib/library';
+import { localImport } from '../lib/localImport';
 import { PageLoader } from '../lib/pageLoader';
-import { useRecs } from '../lib/recs';
-import { parseRef, useChapters, useCommunityBookmarks } from '../lib/series';
+import { placeMarks } from '../lib/marks';
+import { parseRef, useChapters, useTitleInfo } from '../lib/series';
 import { getSource } from '../lib/sources';
 import type { Bookmark, Chapter } from '../lib/types';
 import { mapLimit } from '../lib/util';
@@ -42,6 +45,8 @@ import { mapLimit } from '../lib/util';
 const BG = '#0B0B0D';
 const ACCENT = '#B76CF0';
 const ROW_HEIGHT = 52;
+/** PDF pages are drawn as sharp as the screen, up to this width. */
+const MAX_PDF_WIDTH = 1440;
 
 /** One page of the chapter. `uri` is null until it has been downloaded. */
 type Pg = { uri: string | null; ratio: number | null; failed: boolean };
@@ -65,10 +70,10 @@ export default function Reader() {
   const params = useLocalSearchParams<{ ref: string; ch?: string; page?: string }>();
   const series = useMemo(() => parseRef(params.ref), [params.ref]);
   const { saveProgress, getBookmarks, addBookmark, removeBookmark, updateBookmark } = useLibrary();
-  const { find } = useRecs();
   const dl = useDownloads();
   const { chapters, error: listError, offline: listPending } = useChapters(series);
-  const communityMarks = useCommunityBookmarks(series);
+  const { marks: titleMarks } = useTitleInfo(series);
+  const shared = useMemo(() => placeMarks(chapters, titleMarks), [chapters, titleMarks]);
   const account = useAccount();
 
   const [chId, setChId] = useState(params.ch ?? '');
@@ -113,10 +118,19 @@ export default function Reader() {
       let urls: string[] | null = null;
       /** Addresses of the pages of a downloaded chapter (in the app's storage or the download folder). */
       let savedUris: string[] | null = null;
+      /** Draws a page of a PDF into a file. */
+      let draw: ((i: number, dest: string) => Promise<void>) | null = null;
       // A downloaded chapter whose files went missing (storage cleaned, folder deleted) is read online instead.
       const savedPages = saved ? pageUris(series.key, saved) : [];
       const savedIntact = !!saved && (await Promise.all(savedPages.map(fileExists))).every(Boolean);
-      if (saved && (savedIntact || !source)) {
+      if (saved?.pdf) {
+        if (!savedIntact || !localImport) throw new FriendlyError("This title's file is no longer on this phone.");
+        const { from, count } = saved.pdf;
+        const pdfWidth = Math.min(PixelRatio.getPixelSizeForLayoutSize(width), MAX_PDF_WIDTH);
+        dir = chapterDir(series.key, chapter.id, false);
+        names = Array.from({ length: count }, (_, i) => pageName('', i));
+        draw = (i, dest) => localImport!.pdfPage(savedPages[0], from + i, pdfWidth, dest);
+      } else if (saved && (savedIntact || !source)) {
         dir = '';
         names = saved.files;
         savedUris = savedPages;
@@ -158,6 +172,7 @@ export default function Reader() {
         }
         try {
           if (urls) await downloadFile(urls[i], uri, headers);
+          if (draw && !(await fileExists(uri))) await draw(i, uri);
           let ratio = await sizeOf(uri);
           if (ratio === null && urls) {
             // Not a readable image (for example cut off by an older version of the app): fetch it again.
@@ -179,7 +194,7 @@ export default function Reader() {
         return true;
       };
 
-      if (!urls) {
+      if (!urls && !draw) {
         // Everything is already on the phone: measure it all and open.
         await mapLimit(names, 8, (_, i) => fetchOne(i));
         if (!alive) return;
@@ -187,13 +202,15 @@ export default function Reader() {
         setPage(opening);
         setPages(state.slice());
       } else {
-        // Only the first pages are needed to start reading; the rest load as the reader moves on.
+        // Only the first pages are needed to start reading; the rest load (or are drawn) as the reader moves on.
         const start = opening - 1;
         const loader = new PageLoader(names.length, start, fetchOne);
         loaderRef.current = loader;
         await loader.loadInitial((done, tot) => alive && setProgress({ done, total: tot }));
         if (!alive) return;
-        if (!state[start].uri) throw new FriendlyError("Couldn't load this chapter. Check your connection and try again.");
+        if (!state[start].uri) {
+          throw new FriendlyError(draw ? "This page of the PDF couldn't be shown." : "Couldn't load this chapter. Check your connection and try again.");
+        }
         shown = true;
         setPage(opening);
         setPages(state.slice());
@@ -289,25 +306,6 @@ export default function Reader() {
   };
 
   const atEnd = total > 0 && page >= total;
-  const rec = find(series.key);
-  const author: Bookmark[] = (rec?.bookmarks ?? []).map((b, i) => ({
-    id: `author-${i}`,
-    seriesKey: series.key,
-    chapterId: b.chapterId,
-    chapterName: b.chapterName ?? chapters.find((c) => c.id === b.chapterId)?.name ?? b.chapterId,
-    page: b.page ?? 1,
-    note: b.note ?? '',
-    ts: 0,
-  }));
-  const community: Bookmark[] = communityMarks.map((b) => ({
-    id: `community-${b.id}`,
-    seriesKey: series.key,
-    chapterId: b.chapterId,
-    chapterName: b.chapterName,
-    page: b.page,
-    note: b.note ?? '',
-    ts: 0,
-  }));
   const bookmarks = getBookmarks(series.key);
 
   // Suggesting a bookmark to everyone needs an account; an admin approves it before anyone sees it.
@@ -340,7 +338,7 @@ An admin reviews it before anyone else sees it.`, [
   };
   const chapterMarked = bookmarks.some((b) => b.chapterId === chapter.id);
 
-  const openBookmark = (b: Bookmark) => {
+  const openBookmark = (b: { chapterId: string; page: number }) => {
     const target = chapters.find((c) => c.id === b.chapterId);
     if (!target) return;
     setMarksOpen(false);
@@ -475,10 +473,8 @@ An admin reviews it before anyone else sees it.`, [
             chapters={chapters}
             current={{ chapter, page }}
             bookmarks={bookmarks}
-            author={author}
-            community={community}
-            seriesRef={{ source: series.source, id: series.id }}
-            onShare={account.enabled ? shareBookmark : undefined}
+            shared={shared}
+            onShare={account.enabled && !isImported(series) ? shareBookmark : undefined}
             onAdd={(note) =>
               addBookmark({ seriesKey: series.key, chapterId: chapter.id, chapterName: chapter.name, page, note })
             }

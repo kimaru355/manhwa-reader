@@ -10,6 +10,14 @@ let active = false;
 let starting: Promise<void> | null = null;
 /** A stop that has not finished yet; a new start waits for it so the two never overlap. */
 let stopping: Promise<void> | null = null;
+/**
+ * Resolves once Android has accepted the service. Stopping one it has not accepted yet crashes the app
+ * ("startForegroundService() did not then call startForeground()").
+ */
+let accepted: Promise<void> = Promise.resolve();
+const ACCEPT_LIMIT_MS = 8000;
+/** Changes with every start and stop, so a start still waiting for the reader's answer can tell it is too late. */
+let turn = 0;
 let lastUpdate = 0;
 let asked = false;
 
@@ -44,30 +52,37 @@ if (limited) {
 /** True when the day's background allowance is (nearly) used up; the app must be opened before using it again. */
 export const backgroundTimeUp = () => limited && spentMs + (countingFrom !== null ? Date.now() - countingFrom : 0) >= LIMIT_MS;
 
-export function startBackground(text: string) {
+/** `title` is the notification's first line. */
+export function startBackground(text: string, title = 'Downloading chapters') {
   if (!supported || active) return;
   active = true;
   recount();
-  starting = begin(text).finally(() => {
+  starting = begin(text, title, ++turn).finally(() => {
     starting = null;
   });
 }
 
-async function begin(text: string) {
+async function begin(text: string, title: string, mine: number) {
   await stopping;
   try {
     if (!asked && Number(Platform.Version) >= 33) {
       asked = true;
       await PermissionsAndroid.request('android.permission.POST_NOTIFICATIONS');
     }
+    // The work ended while the question about notifications was open.
+    if (turn !== mine) return;
+    let accept!: () => void;
+    accepted = new Promise<void>((resolve) => (accept = resolve));
     await BackgroundService.start(
+      // Only called once the service is running.
       () =>
         new Promise<void>((resolve) => {
           release = resolve;
+          accept();
         }),
       {
         taskName: 'downloads',
-        taskTitle: 'Downloading chapters',
+        taskTitle: title,
         taskDesc: text,
         taskIcon: { name: 'ic_launcher', type: 'mipmap' },
         color: '#B76CF0',
@@ -80,6 +95,7 @@ async function begin(text: string) {
     // Downloads still run while the app is open if the service can't start.
     active = false;
     release = null;
+    accepted = Promise.resolve();
     recount();
   }
 }
@@ -99,12 +115,14 @@ export function updateBackground(text: string, done: number, total: number) {
 export function stopBackground(): Promise<void> {
   if (!supported || !active) return stopping ?? Promise.resolve();
   active = false;
+  turn++;
   recount();
   let finish!: () => void;
   const done = new Promise<void>((resolve) => (finish = resolve));
   stopping = done;
   (async () => {
     await starting;
+    await Promise.race([accepted, new Promise<void>((resolve) => setTimeout(resolve, ACCEPT_LIMIT_MS))]);
     const r = release;
     release = null;
     r?.();

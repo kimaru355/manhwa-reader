@@ -12,13 +12,18 @@ import {
   View,
 } from 'react-native';
 
-import { authorBookmarkId } from '../lib/reactions';
+import { MARK_LABEL, rangeLabel, type MarkKind, type Placed, type TitleMark } from '../lib/marks';
 import { Votes } from './Votes';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import type { Bookmark, Chapter } from '../lib/types';
 
 const ACCENT = '#B76CF0';
+const ICON: Record<MarkKind, 'sparkles' | 'list-circle-outline' | 'people'> = {
+  author: 'sparkles',
+  guide: 'list-circle-outline',
+  community: 'people',
+};
 
 type Props = {
   visible: boolean;
@@ -27,16 +32,12 @@ type Props = {
   /** Where the reader is right now. */
   current: { chapter: Chapter; page: number };
   bookmarks: Bookmark[];
-  /** Bookmarks from the author's recommendation; read-only. */
-  author?: Bookmark[];
-  /** Approved bookmarks suggested by other readers; read-only. */
-  community?: Bookmark[];
+  /** The author's, imported and approved community bookmarks; read-only. */
+  shared?: Placed<TitleMark>[];
   /** Suggest one of your bookmarks to everyone (an admin reviews it first). */
   onShare?: (b: Bookmark) => void;
-  /** The title, for liking the author's and the community's bookmarks. */
-  seriesRef?: { source: string; id: string };
   onAdd: (note: string) => void;
-  onOpen: (b: Bookmark) => void;
+  onOpen: (b: { chapterId: string; page: number }) => void;
   onRemove: (id: string) => void;
   onEdit: (id: string, note: string) => void;
 };
@@ -48,9 +49,7 @@ export function BookmarksSheet({
   chapters,
   current,
   bookmarks,
-  author = [],
-  community = [],
-  seriesRef,
+  shared = [],
   onShare,
   onAdd,
   onOpen,
@@ -68,9 +67,6 @@ export function BookmarksSheet({
     return i === -1 ? Number.MAX_SAFE_INTEGER : i;
   };
   const sorted = [...bookmarks].sort((a, b) => order(a) - order(b) || a.page - b.page);
-
-  // Community tab: the author's bookmarks, then other readers'. Ids tell them apart.
-  const shared = [...author, ...community];
 
   const save = () => {
     if (editing) onEdit(editing.id, note);
@@ -115,10 +111,10 @@ export function BookmarksSheet({
       <Pressable style={styles.backdrop} onPress={close} />
       <KeyboardAvoidingView behavior="padding">
         <View style={[styles.sheet, { paddingBottom: insets.bottom }]}>
-          <FlatList
+          <FlatList<Bookmark | Placed<TitleMark>>
             data={tab === 'mine' ? sorted : shared}
             keyboardShouldPersistTaps="handled"
-            keyExtractor={(b) => b.id}
+            keyExtractor={(b) => ('kind' in b ? `${b.kind}-${b.id}` : b.id)}
             ListHeaderComponent={
               <View>
                 <Text style={styles.title}>{editing ? 'Edit bookmark' : 'Bookmark this chapter'}</Text>
@@ -175,29 +171,25 @@ export function BookmarksSheet({
               </Text>
             }
             renderItem={({ item }) => {
-              if (tab === 'community') {
-                const isAuthor = item.id.startsWith('author-');
+              if ('kind' in item) {
+                const name = chapters.find((c) => c.id === item.chapterId)?.name ?? item.chapterName ?? item.chapterId;
+                // Imported bookmarks name chapters, not a page.
+                const where = item.kind === 'guide' ? (rangeLabel(item) ?? name) : `${name} · p.${item.page}`;
                 return (
                   <Pressable style={styles.row} onPress={() => onOpen(item)}>
-                    <Ionicons name={isAuthor ? 'sparkles' : 'people'} size={18} color={ACCENT} />
+                    <Ionicons name={ICON[item.kind]} size={18} color={ACCENT} />
                     <View style={styles.rowText}>
                       <Text numberOfLines={1} style={styles.rowTitle}>
-                        {item.chapterName} · p.{item.page}
-                        {isAuthor ? '  · Author' : ''}
+                        {where}
+                        {item.kind === 'community' ? '' : `  · ${MARK_LABEL[item.kind]}`}
                       </Text>
                       {item.note ? (
-                        <Text numberOfLines={2} style={styles.rowNote}>
+                        <Text numberOfLines={item.kind === 'guide' ? 4 : 2} style={styles.rowNote}>
                           {item.note}
                         </Text>
                       ) : null}
                     </View>
-                    {seriesRef ? (
-                      isAuthor ? (
-                        <Votes type="author_bookmark" id={authorBookmarkId(seriesRef.source, seriesRef.id, item.chapterId, item.page)} dark />
-                      ) : (
-                        <Votes type="community_bookmark" id={item.id.replace(/^community-/, '')} dark />
-                      )
-                    ) : null}
+                    <Votes type={item.vote.type} id={item.vote.id} dark />
                   </Pressable>
                 );
               }

@@ -4,10 +4,12 @@ import { ActivityIndicator, Alert, KeyboardAvoidingView, Modal, Pressable, Scrol
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useAccount } from '../lib/account';
-import { fetchCommunityBookmarks, mySuggestions, submitBookmark } from '../lib/community';
+import { mySuggestions, submitBookmark } from '../lib/community';
 import { friendly } from '../lib/errors';
 import { useLibrary } from '../lib/library';
 import { TIER_LABEL, TIER_ORDER, useRecs } from '../lib/recs';
+import { sharedMarks } from '../lib/series';
+import { fetchTitleInfo } from '../lib/titleInfo';
 import type { Bookmark, Series, Tier } from '../lib/types';
 
 const ACCENT = '#B76CF0';
@@ -104,12 +106,12 @@ function TitleTab({ series, onClose }: { series: Series; onClose: () => void }) 
 }
 
 /**
- * The user's own bookmarks of this title that the title doesn't already have: not among the author's bookmarks,
- * the approved community ones, or ones this user already suggested (a rejected one can't be suggested again).
+ * The user's own bookmarks of this title that the title doesn't already have: not among the bookmarks everyone
+ * sees (imported ones name a chapter, not a page, so they don't count), or ones this user already suggested (a rejected one can't be suggested again).
  */
 function BookmarksTab({ series }: { series: Series }) {
   const { getBookmarks } = useLibrary();
-  const { find } = useRecs();
+  const { find, custom } = useRecs();
   const mine = getBookmarks(series.key);
   const [listed, setListed] = useState<Set<string> | null>(null);
   const [sending, setSending] = useState<Set<string>>(new Set());
@@ -117,14 +119,12 @@ function BookmarksTab({ series }: { series: Series }) {
 
   useEffect(() => {
     let alive = true;
-    const author = (find(series.key)?.bookmarks ?? []).map((b) => spot(b.chapterId, b.page ?? 1));
-    Promise.all([fetchCommunityBookmarks(series), mySuggestions()])
-      .then(([community, suggested]) => {
+    Promise.all([fetchTitleInfo(series), mySuggestions()])
+      .then(([info, suggested]) => {
         if (!alive) return;
         setListed(
           new Set([
-            ...author,
-            ...community.map((b) => spot(b.chapterId, b.page)),
+            ...sharedMarks(series, info, find(series.key)?.bookmarks, custom).flatMap((b) => (b.chapterId === null ? [] : [spot(b.chapterId, b.page)])),
             ...suggested
               // A rejected one can be sent again, so it stays on the list.
               .filter((s) => s.status !== 'rejected' && s.source === series.source && s.seriesId === series.id)

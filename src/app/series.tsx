@@ -27,10 +27,12 @@ import { authorRecId } from '../lib/reactions';
 import { EmptyState } from '../components/EmptyState';
 import { useAccount } from '../lib/account';
 import { useDownloads } from '../lib/downloads';
+import { isImported } from '../lib/imported';
 import { useLibrary } from '../lib/library';
-import { TIER_LABEL, useRecs } from '../lib/recs';
-import { openReader, parseRef, useChapters, useCommunityBookmarks } from '../lib/series';
-import { getSource } from '../lib/sources';
+import { markedChapters, placeMarks, rangeLabel, type Placed, type TitleMark } from '../lib/marks';
+import { TIER_LABEL } from '../lib/recs';
+import { openReader, parseRef, useChapters, useTitleInfo } from '../lib/series';
+import { getSource, isTextTitle } from '../lib/sources';
 import { useTheme } from '../lib/theme';
 import type { Bookmark, Chapter } from '../lib/types';
 import { newChapterCount } from '../lib/updates';
@@ -46,7 +48,6 @@ export default function SeriesDetail() {
   const params = useLocalSearchParams<{ ref: string }>();
   const series = useMemo(() => parseRef(params.ref), [params.ref]);
   const { getProgress, isFavorite, toggleFavorite, isWishlisted, toggleWishlist, getBookmarks } = useLibrary();
-  const { find } = useRecs();
   const dl = useDownloads();
   const { chapters, loading, error, reload, offline } = useChapters(series);
   const [newestFirst, setNewestFirst] = useState(false);
@@ -55,7 +56,9 @@ export default function SeriesDetail() {
   /** How many chapters the window draws, for the title and order it was counted for (anything else starts over). */
   const [drawn, setDrawn] = useState({ key: '', count: WINDOW_STEP });
   const account = useAccount();
-  const communityMarks = useCommunityBookmarks(series);
+  const { pick: rec, marks: shared } = useTitleInfo(series);
+  const placed = useMemo(() => placeMarks(chapters, shared), [chapters, shared]);
+  const sharedChapters = useMemo(() => markedChapters(chapters, shared), [chapters, shared]);
   const follow = useFollow();
   const updates = useUpdatesState();
   const followed = series ? follow.isFollowed(series.key) : false;
@@ -78,20 +81,14 @@ export default function SeriesDetail() {
     );
   }
 
-  const rec = find(series.key);
   const progress = getProgress(series.key);
   const resumeIdx = progress ? chapters.findIndex((c) => c.id === progress.chapterId) : -1;
   const fav = isFavorite(series.key);
   const wished = isWishlisted(series.key);
   const marksByChapter = new Map<string, Bookmark[]>();
   for (const b of getBookmarks(series.key)) marksByChapter.set(b.chapterId, [...(marksByChapter.get(b.chapterId) ?? []), b]);
-  const authorByChapter = new Map<string, NonNullable<typeof rec>['bookmarks']>();
-  for (const b of rec?.bookmarks ?? []) {
-    authorByChapter.set(b.chapterId, [...(authorByChapter.get(b.chapterId) ?? []), b]);
-  }
-
-  const communityByChapter = new Map<string, typeof communityMarks>();
-  for (const b of communityMarks) communityByChapter.set(b.chapterId, [...(communityByChapter.get(b.chapterId) ?? []), b]);
+  const sharedByChapter = new Map<string, Placed<TitleMark>[]>();
+  for (const b of placed) sharedByChapter.set(b.chapterId, [...(sharedByChapter.get(b.chapterId) ?? []), b]);
 
   const indexed = chapters.map((c, i) => ({ c, i }));
   const rows = newestFirst ? [...indexed].reverse() : indexed;
@@ -99,8 +96,10 @@ export default function SeriesDetail() {
   const pending = chapters.filter((c) => !dl.getChapter(series.key, c.id) && !dl.getJob(series.key, c.id));
   const waiting = dl.queue.filter((j) => j.series.key === series.key);
   const running = dl.started.includes(series.key);
-  const textOnly = getSource(series.source)?.kind === 'text';
-  const sourceName = getSource(series.source)?.name ?? series.source;
+  const textOnly = isTextTitle(series);
+  // Made from the reader's own files: there is nothing to download, follow or share.
+  const imported = isImported(series);
+  const sourceName = imported ? 'Imported' : (getSource(series.source)?.name ?? series.source);
 
   const readSet = readSetOf(updates, series.key);
   const track = updates.tracks[series.key];
@@ -118,9 +117,8 @@ export default function SeriesDetail() {
     const read = readSet.has(c.id) || (resumeIdx >= 0 && i < resumeIdx);
     const isNew = firstNew >= 0 && i >= firstNew;
     const marks = marksByChapter.get(c.id) ?? [];
-    const authorMarks = authorByChapter.get(c.id) ?? [];
-    const crowd = communityByChapter.get(c.id) ?? [];
-    const notes = [...authorMarks.map((b) => b?.note), ...crowd.map((b) => b.note), ...marks.map((b) => b.note)]
+    const here = sharedByChapter.get(c.id) ?? [];
+    const notes = [...here.map((b) => [rangeLabel(b), b.note].filter(Boolean).join(': ')), ...marks.map((b) => b.note)]
       .filter(Boolean)
       .join(' · ');
     const saved = dl.getChapter(series.key, c.id);
@@ -142,8 +140,9 @@ export default function SeriesDetail() {
             </Text>
           ) : null}
         </View>
-        {authorMarks.length ? <Ionicons name="sparkles" size={16} color={t.accent} /> : null}
-        {crowd.length ? <Ionicons name="people" size={16} color={t.accent} /> : null}
+        {here.some((b) => b.kind === 'author') ? <Ionicons name="sparkles" size={16} color={t.accent} /> : null}
+        {here.some((b) => b.kind === 'guide') ? <Ionicons name="list-circle-outline" size={17} color={t.accent} /> : null}
+        {here.some((b) => b.kind === 'community') ? <Ionicons name="people" size={16} color={t.accent} /> : null}
         {marks.length ? <Ionicons name="bookmark" size={16} color={t.accent} /> : null}
         {current ? (
           textOnly ? (
@@ -249,8 +248,16 @@ export default function SeriesDetail() {
     }
   };
 
+  /** What deleting some chapters means. An imported title can't be downloaded again. */
+  const deleteDetail = (ids: string[]) => {
+    if (!imported) return 'Removes the downloaded copy from this phone.';
+    const all = dl.getDownloaded(series.key)?.chapters ?? [];
+    const shared = all.some((c) => c.pdf?.shared) && all.some((c) => !ids.includes(c.id));
+    return `You can only get it back by importing it again.${shared ? ' The space is freed when the whole title is deleted.' : ''}`;
+  };
+
   const confirmDeleteChapter = (id: string, name: string) =>
-    Alert.alert(`Delete "${name}"?`, 'Removes the downloaded copy from this phone.', [
+    Alert.alert(`Delete "${name}"?`, deleteDetail([id]), [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Delete', style: 'destructive', onPress: () => dl.removeChapter(series.key, id) },
     ]);
@@ -264,7 +271,7 @@ export default function SeriesDetail() {
           <Text style={{ color: t.sub }}>
             {sourceName}
             {chapters.length ? ` · ${chapters.length} chapters` : ''}
-            {communityMarks.length ? ` · ${communityMarks.length} community bookmark${communityMarks.length === 1 ? '' : 's'}` : ''}
+            {placed.length ? ` · ${placed.length} bookmark${placed.length === 1 ? '' : 's'}` : ''}
           </Text>
           {rec ? (
             <View style={[styles.tier, { backgroundColor: t.card }]}>
@@ -301,24 +308,26 @@ export default function SeriesDetail() {
 
       {chapters.length ? (
         <View style={styles.actionRows}>
-          <View style={styles.actions}>
-            <Pressable
-              disabled={!pending.length}
-              onPress={downloadAll}
-              style={[styles.action, { borderColor: t.border, opacity: pending.length ? 1 : 0.5 }]}
-            >
-              <Ionicons name="download-outline" size={18} color={t.text} />
-              <Text style={{ color: t.text }}>{pending.length ? 'Download all' : 'All downloaded'}</Text>
-            </Pressable>
-            <Pressable
-              disabled={!pending.length}
-              onPress={() => setRangeMode('download')}
-              style={[styles.action, { borderColor: t.border, opacity: pending.length ? 1 : 0.5 }]}
-            >
-              <Ionicons name="list-outline" size={18} color={t.text} />
-              <Text style={{ color: t.text }}>Download range</Text>
-            </Pressable>
-          </View>
+          {!imported ? (
+            <View style={styles.actions}>
+              <Pressable
+                disabled={!pending.length}
+                onPress={downloadAll}
+                style={[styles.action, { borderColor: t.border, opacity: pending.length ? 1 : 0.5 }]}
+              >
+                <Ionicons name="download-outline" size={18} color={t.text} />
+                <Text style={{ color: t.text }}>{pending.length ? 'Download all' : 'All downloaded'}</Text>
+              </Pressable>
+              <Pressable
+                disabled={!pending.length}
+                onPress={() => setRangeMode('download')}
+                style={[styles.action, { borderColor: t.border, opacity: pending.length ? 1 : 0.5 }]}
+              >
+                <Ionicons name="list-outline" size={18} color={t.text} />
+                <Text style={{ color: t.text }}>Download range</Text>
+              </Pressable>
+            </View>
+          ) : null}
           {waiting.length ? (
             <View style={styles.actions}>
               <Pressable
@@ -341,10 +350,14 @@ export default function SeriesDetail() {
               <Pressable
                 disabled={!savedCount}
                 onPress={() =>
-                  Alert.alert('Delete all downloads?', `Removes ${savedCount} saved chapter${savedCount === 1 ? '' : 's'} from this phone.`, [
-                    { text: 'Cancel', style: 'cancel' },
-                    { text: 'Delete', style: 'destructive', onPress: () => dl.removeSeries(series.key) },
-                  ])
+                  Alert.alert(
+                    imported ? 'Delete this title?' : 'Delete all downloads?',
+                    `Removes ${savedCount} saved chapter${savedCount === 1 ? '' : 's'} from this phone.${imported ? ' You can only get them back by importing them again.' : ''}`,
+                    [
+                      { text: 'Cancel', style: 'cancel' },
+                      { text: 'Delete', style: 'destructive', onPress: () => dl.removeSeries(series.key) },
+                    ],
+                  )
                 }
                 style={[styles.action, { borderColor: t.border, opacity: savedCount ? 1 : 0.5 }]}
               >
@@ -356,7 +369,7 @@ export default function SeriesDetail() {
         </View>
       ) : null}
 
-      {account.enabled ? (
+      {account.enabled && !imported ? (
         <Pressable onPress={openRecommend} style={[styles.action, { borderColor: t.border, marginHorizontal: 16, marginTop: 10 }]}>
           <Ionicons name="sparkles-outline" size={18} color={t.text} />
           <Text style={{ color: t.text }}>Recommend title/bookmarks</Text>
@@ -416,7 +429,11 @@ export default function SeriesDetail() {
         onAction={reload}
       />
     ) : (
-      <EmptyState icon="document-outline" title="No chapters available" />
+      <EmptyState
+        icon="document-outline"
+        title="No chapters available"
+        message={imported ? "This title's files aren't on this phone. Import them again from Downloads." : undefined}
+      />
     )
   );
 
@@ -429,14 +446,16 @@ export default function SeriesDetail() {
         <Text numberOfLines={1} style={[styles.barTitle, { color: t.text }]}>
           {series.title}
         </Text>
-        <Pressable
-          hitSlop={10}
-          onPress={() => (followed ? follow.unfollow(series) : follow.follow(series, offline ? [] : chapters))}
-          accessibilityLabel={followed ? 'Stop following new chapters' : 'Follow new chapters'}
-          accessibilityState={{ checked: followed }}
-        >
-          <Ionicons name={followed ? 'notifications' : 'notifications-outline'} size={25} color={followed ? t.accent : t.text} />
-        </Pressable>
+        {!imported ? (
+          <Pressable
+            hitSlop={10}
+            onPress={() => (followed ? follow.unfollow(series) : follow.follow(series, offline ? [] : chapters))}
+            accessibilityLabel={followed ? 'Stop following new chapters' : 'Follow new chapters'}
+            accessibilityState={{ checked: followed }}
+          >
+            <Ionicons name={followed ? 'notifications' : 'notifications-outline'} size={25} color={followed ? t.accent : t.text} />
+          </Pressable>
+        ) : null}
         <Pressable hitSlop={10} onPress={() => toggleWishlist(series)}>
           <Ionicons name={wished ? 'star' : 'star-outline'} size={26} color={wished ? t.accent : t.text} />
         </Pressable>
@@ -470,7 +489,7 @@ export default function SeriesDetail() {
         current={resumeIdx}
         count={rangeCount}
         onConfirm={confirmRange}
-        bookmarked={new Set([...marksByChapter.keys(), ...authorByChapter.keys(), ...communityByChapter.keys()])}
+        bookmarked={new Set([...marksByChapter.keys(), ...sharedChapters])}
       />
     </View>
   );

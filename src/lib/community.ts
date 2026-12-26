@@ -67,35 +67,7 @@ export const communityToSeries = (r: CommunityRec): Series => ({
   url: r.url ?? undefined,
 });
 
-// ---- Community bookmarks ------------------------------------------------------------------
-
-export type CommunityBookmark = {
-  id: string;
-  chapterId: string;
-  chapterName: string;
-  page: number;
-  note: string | null;
-  createdAt: string;
-};
-
-const bookmarkCache = new Map<string, { at: number; items: CommunityBookmark[] }>();
-const FRESH_MS = 5 * 60_000;
-
-/** Approved community bookmarks of a title. Cached briefly; failures give an empty list (they are optional). */
-export async function fetchCommunityBookmarks(series: Series): Promise<CommunityBookmark[]> {
-  if (series.source === 'external') return [];
-  const hit = bookmarkCache.get(series.key);
-  if (hit && Date.now() - hit.at < FRESH_MS) return hit.items;
-  try {
-    const res = await api.publicGet<{ items: CommunityBookmark[] }>(
-      `/community/bookmarks?${query({ source: series.source, seriesId: series.id })}`,
-    );
-    bookmarkCache.set(series.key, { at: Date.now(), items: res.items });
-    return res.items;
-  } catch {
-    return hit?.items ?? [];
-  }
-}
+// ---- Suggesting bookmarks ------------------------------------------------------------------
 
 export type Suggestion = {
   id: string;

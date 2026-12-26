@@ -44,3 +44,8 @@ test('only the fields the server knows are sent, cut to its limits', () => {
   assert.equal(b.chapterName.length, 300);
   assert.equal(b.updatedAt, 1000);
 });
+
+test("titles made from the reader's own files stay on the phone, with their bookmarks", () => {
+  assert.equal(sendableSeries({ ...series, key: 'imported:t-1', source: 'imported', id: 't-1' }), false);
+  assert.equal(sendableBookmark({ ...mark, seriesKey: 'imported:t-1' }), false);
+});

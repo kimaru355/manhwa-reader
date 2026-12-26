@@ -8,8 +8,11 @@ export type Folder = {
 /** What a title is. Home/Discover tabs are built from this. */
 export type Category = 'manga' | 'manhwa' | 'interesting' | 'novel';
 
-/** Where chapters come from. `external` titles have no reader; they open their link in the browser. */
-export type SourceId = 'mangadex' | 'mangapill' | 'mangaread' | 'mangakatana' | 'webtoons' | 'hentai20' | 'novelbin' | 'novelfire' | 'standardebooks' | 'external';
+/**
+ * Where chapters come from. `external` titles have no reader; they open their link in the browser. `imported` ones
+ * were files the reader already had: they are only on this phone, and nothing about them is looked up or sent.
+ */
+export type SourceId = 'mangadex' | 'mangapill' | 'mangaread' | 'mangakatana' | 'webtoons' | 'hentai20' | 'novelbin' | 'novelfire' | 'standardebooks' | 'external' | 'imported';
 
 /** How strongly the author recommends a title. */
 export type Tier = 'all-time' | 'interesting' | 'good' | 'trial';
@@ -103,6 +106,11 @@ export type DownloadedChapter = Chapter & {
    */
   dir?: string;
   uris?: string[];
+  /**
+   * Set when the chapter is a range of pages in a PDF (its only file). `from` is 0-based. `shared`: the PDF is in the
+   * title's folder and other chapters are in it too, so it goes only when the whole title is deleted.
+   */
+  pdf?: { from: number; count: number; shared?: true };
 };
 
 export type DownloadedSeries = {

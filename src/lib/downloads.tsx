@@ -12,18 +12,22 @@ import {
   saveChapterToFolder,
   saveCoverToFolder,
   scanFolder,
+  seriesFolder,
   STAGE,
   stageDir,
   writeManifest,
 } from './downloadFolder';
-import { friendly } from './errors';
-import { loadAll, saveItems, saveQueue, saveStarted, setSaveErrorHandler } from './downloadStore';
+import { friendly, FriendlyError } from './errors';
+import { flushed, loadAll, saveItems, saveQueue, saveStarted, setSaveErrorHandler } from './downloadStore';
 import { chapterDir, downloadFile, fetchPages, fileExists, removeDir, seriesDir } from './files';
+import { removeOriginals, saveDraft, type ImportChoice, type ImportDraft } from './importer';
+import { localImport } from './localImport';
+import { textFileParagraphs, toParagraphs } from './pdfText';
 import { coverOf, getSource, imageHeaders } from './sources';
 import type { Chapter, DownloadedChapter, DownloadedSeries, Folder, Series } from './types';
-import { hash } from './util';
+import { hash, nameFromUri } from './util';
 
-const KEYS = { folder: 'downloadFolder1' } as const;
+const KEYS = { folder: 'downloadFolder1', importing: 'importing1' } as const;
 
 /** A downloaded novel chapter: its paragraphs as a JSON array of strings. */
 export const TEXT_FILE = 'text.json';
@@ -35,12 +39,19 @@ type FolderChoice = { mode: 'folder'; folder: Folder } | { mode: 'app' };
 /** Where a downloaded chapter's pages are, in reading order. */
 export const pageUris = (seriesKey: string, c: DownloadedChapter) => {
   if (c.uris) return c.uris;
-  const dir = chapterDir(seriesKey, c.id, true);
+  const dir = c.pdf?.shared ? seriesDir(seriesKey) : chapterDir(seriesKey, c.id, true);
   return c.files.map((f) => `${dir}${f}`);
 };
 
-/** Reads a downloaded novel chapter. Throws if it is missing or unreadable. */
+/** Reads a downloaded (or imported) novel chapter. Throws if it is missing or unreadable. */
 export async function readDownloadedText(seriesKey: string, c: DownloadedChapter): Promise<string[]> {
+  if (c.pdf || /\.txt$/i.test(c.files[0] ?? '')) {
+    const [file] = pageUris(seriesKey, c);
+    if (!localImport || !(await fileExists(file))) throw new FriendlyError("This chapter's file is no longer on this phone.");
+    const paras = c.pdf ? toParagraphs(await localImport.pdfText(file, c.pdf.from, c.pdf.count)) : textFileParagraphs(await localImport.readText(file));
+    if (!paras.length) throw new FriendlyError(c.pdf ? 'These pages have no text in them. They can still be opened as pages.' : 'This file is empty.');
+    return paras;
+  }
   const uri = pageUris(seriesKey, c)[c.files.indexOf(TEXT_FILE)];
   if (!uri) throw new Error('Not a downloaded novel chapter');
   const paras = JSON.parse(await FS.readAsStringAsync(uri)) as unknown;
@@ -142,6 +153,15 @@ type DownloadsContext = {
    * app's storage are moved into it. Returns how many titles were found there, or null if cancelled.
    */
   chooseFolder: () => Promise<{ found: number } | null>;
+  /** Every folder downloads are kept in, as of now (the chosen one, and those of titles saved before it changed). */
+  keptIn: () => string[];
+  /** The import going on now. `done` and `total` count chapters, or bytes for a PDF. */
+  importing: { title: string; done: number; total: number; bytes: boolean } | null;
+  /**
+   * Adds a title made from the reader's own files (see importer.ts). The files are copied first; a folder's originals
+   * are deleted once everything is saved. `left` is how many of those could not be deleted.
+   */
+  importTitle: (draft: ImportDraft, choice: ImportChoice) => Promise<{ series: Series; left: number }>;
   /** Keeps new downloads in the app's storage. */
   keepInAppStorage: () => void;
   /** Asks where to save downloads if the user hasn't decided yet. Resolves false if they cancelled. */
@@ -170,6 +190,8 @@ export function DownloadsProvider({ children }: { children: ReactNode }) {
   const [folderLost, setFolderLost] = useState(false);
   const [moving, setMoving] = useState<{ done: number; total: number } | null>(null);
   const movingRef = useRef(false);
+  const [importing, setImporting] = useState<DownloadsContext['importing']>(null);
+  const importingRef = useRef(false);
   const folderOf = () => (choiceRef.current?.mode === 'folder' ? choiceRef.current.folder : null);
 
   /**
@@ -352,7 +374,8 @@ export function DownloadsProvider({ children }: { children: ReactNode }) {
             await run(job);
           }
         } finally {
-          await stopBackground();
+          // An import going on at the same time still needs it.
+          if (!importingRef.current) await stopBackground();
         }
       }
     } finally {
@@ -360,6 +383,14 @@ export function DownloadsProvider({ children }: { children: ReactNode }) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  /** Deletes what an import had copied when the app was closed in the middle of it. The originals were not touched. */
+  const clearCutOffImport = async () => {
+    const cut = await readJson<{ key?: string; dir?: string } | null>(KEYS.importing, null);
+    if (!cut) return;
+    if (cut.key && cut.dir && !itemsRef.current.some((i) => i.series.key === cut.key)) await removeDir(cut.dir);
+    await AsyncStorage.removeItem(KEYS.importing).catch(() => {});
+  };
 
   // Restore everything, then pick up where an interrupted download stopped.
   useEffect(() => {
@@ -399,6 +430,7 @@ export function DownloadsProvider({ children }: { children: ReactNode }) {
       saveItems(stored.items, saved);
       saveQueue(leanQueue(pending));
       saveStarted(live);
+      if (!importingRef.current) await clearCutOffImport();
       pump();
       // The old storage stopped saving once it was full, so chapters saved to the folder after that were missing
       // from the list. Each title's folder describes its chapters, so they are found there.
@@ -509,7 +541,8 @@ export function DownloadsProvider({ children }: { children: ReactNode }) {
       const ids = new Set(chapterIds);
       const item = itemsRef.current.find((i) => i.series.key === seriesKey);
       if (!item) return;
-      for (const c of item.chapters) if (ids.has(c.id)) removeDir(c.dir ?? chapterDir(seriesKey, c.id, true));
+      // A PDF with other chapters in it stays until the whole title goes.
+      for (const c of item.chapters) if (ids.has(c.id) && !c.pdf?.shared) removeDir(c.dir ?? chapterDir(seriesKey, c.id, true));
       const next = itemsRef.current
         .map((i) => (i.series.key === seriesKey ? { ...i, chapters: i.chapters.filter((c) => !ids.has(c.id)) } : i))
         .filter((i) => i.chapters.length > 0);
@@ -573,7 +606,25 @@ export function DownloadsProvider({ children }: { children: ReactNode }) {
           const item = itemsRef.current.find((i) => i.series.key === key);
           if (!item) continue;
           let moved = false;
-          for (const c of item.chapters.filter((x) => !x.uris)) {
+          // A PDF that holds several chapters is moved once, for all of them.
+          const inPdf = item.chapters.filter((x) => x.pdf?.shared && !x.uris);
+          if (inPdf.length) {
+            if (folderOf()?.uri !== folder.uri) return;
+            try {
+              const dir = await seriesFolder(folder.uri, item.series);
+              const uri = await localImport!.copyFile(pageUris(key, inPdf[0])[0], -1, dir, inPdf[0].files[0]);
+              updateItem(key, (i) => ({
+                ...i,
+                dir,
+                chapters: i.chapters.map((x) => (x.pdf?.shared && !x.uris ? { ...x, files: [nameFromUri(uri)], uris: [uri] } : x)),
+              }));
+              moved = true;
+            } catch {
+              // Stays in the app's storage, like a chapter that couldn't be moved.
+            }
+            setMoving({ done: (done += inPdf.length), total });
+          }
+          for (const c of item.chapters.filter((x) => !x.uris && !x.pdf?.shared)) {
             // Stops if the user picked another folder or switched to the app's storage meanwhile.
             if (folderOf()?.uri !== folder.uri) return;
             // Deleted by the user while waiting.
@@ -627,6 +678,46 @@ export function DownloadsProvider({ children }: { children: ReactNode }) {
     moveIntoFolder(folder);
     return { found: found.length };
   }, [commitItems, moveIntoFolder, setFolderChoice]);
+
+  const keptIn = useCallback(() => {
+    const folder = folderOf();
+    return [...(folder ? [folder.uri] : []), ...itemsRef.current.flatMap((i) => (i.dir ? [i.dir] : []))];
+  }, []);
+
+  const importTitle = useCallback(
+    async (draft: ImportDraft, choice: ImportChoice) => {
+      if (importingRef.current) throw new FriendlyError('Another import is still running.');
+      importingRef.current = true;
+      const bytes = draft.from === 'pdf';
+      setImporting({ title: choice.title, done: 0, total: 0, bytes });
+      startBackground(choice.title, 'Importing');
+      try {
+        const item = await saveDraft(draft, choice, folderOf(), {
+          onStart: (key, dir) => AsyncStorage.setItem(KEYS.importing, JSON.stringify({ key, dir })),
+          onProgress: (done, total) => {
+            setImporting({ title: choice.title, done, total, bytes });
+            updateBackground(choice.title, done, total);
+          },
+        });
+        commitItems([item, ...itemsRef.current]);
+        if (item.dir) refreshManifest(item.series.key);
+        // Only once the title is safely saved are the originals deleted.
+        await manifests.current;
+        await flushed();
+        await AsyncStorage.removeItem(KEYS.importing).catch(() => {});
+        return { series: item.series, left: await removeOriginals(draft, choice.as) };
+      } catch (e) {
+        // Whatever was copied is already gone again.
+        await AsyncStorage.removeItem(KEYS.importing).catch(() => {});
+        throw e;
+      } finally {
+        importingRef.current = false;
+        setImporting(null);
+        if (!running.current) await stopBackground();
+      }
+    },
+    [commitItems, refreshManifest],
+  );
 
   const keepInAppStorage = useCallback(() => setFolderChoice({ mode: 'app' }), [setFolderChoice]);
 
@@ -685,6 +776,9 @@ export function DownloadsProvider({ children }: { children: ReactNode }) {
       folderLost,
       moving,
       chooseFolder,
+      keptIn,
+      importing,
+      importTitle,
       keepInAppStorage,
       ensureFolder,
     };
@@ -707,6 +801,9 @@ export function DownloadsProvider({ children }: { children: ReactNode }) {
     folderLost,
     moving,
     chooseFolder,
+    keptIn,
+    importing,
+    importTitle,
     keepInAppStorage,
     ensureFolder,
   ]);

@@ -6,10 +6,17 @@ import { API_BASE_URL } from './config';
 import { friendly, toastError } from './errors';
 import type { AuthorBookmark, Category, RecsFile, Recommendation, Series, SourceId, Tier } from './types';
 
-/** Where the app fetches the author's recommendations from (can be overridden in Settings). */
-export const DEFAULT_RECS_URL = `${API_BASE_URL}/recommendations.json`;
+/**
+ * Where the app fetches the author's recommendations from (can be overridden in Settings with a link to a
+ * recommendations file). The list has no bookmarks: each title's come from the API when it is opened.
+ */
+export const DEFAULT_RECS_URL = `${API_BASE_URL}/api/v1/recommendations`;
 
-const KEYS = { url: 'recsUrl1', cache: 'recsCache1' } as const;
+/** The file apps before 2.10 read. A saved link to it means the app's own list. */
+const isOwnList = (url: string) => !url || url === DEFAULT_RECS_URL || /^https:\/\/[^/]*manhwa-reader[^/]*\/recommendations\.json$/i.test(url);
+
+/** `oldCache` is the last file an app before 2.10 saved; it still shows until the list has loaded once. */
+const KEYS = { url: 'recsUrl1', cache: 'recsCache2', oldCache: 'recsCache1' } as const;
 
 const CATEGORIES: Category[] = ['manga', 'manhwa', 'interesting', 'novel'];
 const TIERS: Tier[] = ['all-time', 'interesting', 'good', 'trial'];
@@ -89,6 +96,8 @@ export const toSeries = (r: Recommendation): Series => ({
 type RecsContext = {
   recs: RecsFile;
   url: string;
+  /** The list comes from a link the reader set, whose bookmarks are used in place of the author's. */
+  custom: boolean;
   setUrl: (url: string) => void;
   loading: boolean;
   error: string | null;
@@ -128,6 +137,7 @@ export function RecsProvider({ children }: { children: ReactNode }) {
       if (mine !== latest.current) return;
       setRecs(parsed);
       AsyncStorage.setItem(KEYS.cache, text).catch(() => {});
+      AsyncStorage.removeItem(KEYS.oldCache).catch(() => {});
     } catch (e) {
       if (mine !== latest.current) return;
       setError(`Couldn't update recommendations. ${friendly(e)} Showing the last saved list.`);
@@ -141,10 +151,12 @@ export function RecsProvider({ children }: { children: ReactNode }) {
     (async () => {
       const [savedUrl, cached] = await Promise.all([
         AsyncStorage.getItem(KEYS.url).catch(() => null),
-        AsyncStorage.getItem(KEYS.cache).catch(() => null),
+        AsyncStorage.getItem(KEYS.cache)
+          .then((c) => c ?? AsyncStorage.getItem(KEYS.oldCache))
+          .catch(() => null),
       ]);
-      // An empty saved link (older versions stored one) means the app's own list.
-      const u = savedUrl?.trim() || DEFAULT_RECS_URL;
+      const saved = savedUrl?.trim() ?? '';
+      const u = isOwnList(saved) ? DEFAULT_RECS_URL : saved;
       setUrlState(u);
       if (cached) {
         try {
@@ -158,12 +170,12 @@ export function RecsProvider({ children }: { children: ReactNode }) {
   const setUrl = useCallback(
     (next: string) => {
       const u = next.trim();
-      if (!u) {
-        // Left empty: back to the app's own list. What was loaded from the other link is dropped, so the
+      if (isOwnList(u)) {
+        // Left empty (or the own list's address): back to the app's own list. What was loaded from the other link is dropped, so the
         // list built into the app shows until the author's current one arrives.
         setUrlState(DEFAULT_RECS_URL);
         setRecs(parseRecs(bundled));
-        AsyncStorage.multiRemove([KEYS.url, KEYS.cache]).catch(() => {});
+        AsyncStorage.multiRemove([KEYS.url, KEYS.cache, KEYS.oldCache]).catch(() => {});
         refresh(DEFAULT_RECS_URL);
         return;
       }
@@ -176,7 +188,7 @@ export function RecsProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<RecsContext>(() => {
     const byKey = new Map(recs.recommendations.map((r) => [`${r.source}:${r.id}`, r]));
-    return { recs, url, setUrl, loading, error, refresh: (u) => refresh(u ?? url), find: (k) => byKey.get(k) };
+    return { recs, url, custom: !isOwnList(url), setUrl, loading, error, refresh: (u) => refresh(u ?? url), find: (k) => byKey.get(k) };
   }, [recs, url, setUrl, loading, error, refresh]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

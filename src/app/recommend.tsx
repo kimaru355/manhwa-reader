@@ -7,11 +7,13 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Cover } from '../components/Cover';
 import { Segmented } from '../components/Segmented';
 import { useAccount } from '../lib/account';
-import { fetchCommunityBookmarks, mySuggestions, submitBookmark } from '../lib/community';
+import { mySuggestions, submitBookmark } from '../lib/community';
 import { useDownloads } from '../lib/downloads';
 import { friendly } from '../lib/errors';
 import { useLibrary } from '../lib/library';
 import { TIER_LABEL, TIER_ORDER, useRecs } from '../lib/recs';
+import { sharedMarks } from '../lib/series';
+import { fetchTitleInfo } from '../lib/titleInfo';
 import { useTheme } from '../lib/theme';
 import type { Bookmark, Series, Tier } from '../lib/types';
 import { mapLimit } from '../lib/util';
@@ -68,6 +70,9 @@ export default function Recommend() {
   );
 }
 
+/** Links and titles made from the reader's own files mean nothing to anyone else. */
+const canShare = (s: Series) => s.source !== 'external' && s.source !== 'imported';
+
 /** Every title the reader keeps (favorites, wishlist, and titles with bookmarks), except ones that can't be shared. */
 function useMyTitles() {
   const { favorites, wishlist, recents, bookmarks } = useLibrary();
@@ -82,7 +87,7 @@ function useMyTitles() {
       const s = known.get(b.seriesKey);
       if (s && !out.has(s.key)) out.set(s.key, s);
     }
-    return { titles: [...out.values()].filter((s) => s.source !== 'external'), known };
+    return { titles: [...out.values()].filter(canShare), known };
   }, [favorites, wishlist, recents, bookmarks, downloaded]);
 }
 
@@ -224,7 +229,7 @@ function BookmarksTab() {
   const t = useTheme();
   const insets = useSafeAreaInsets();
   const { bookmarks } = useLibrary();
-  const { find } = useRecs();
+  const { find, custom } = useRecs();
   const { known } = useMyTitles();
   /** Why each spot is already taken: on the title (author's or approved community) or suggested by this reader. */
   const [taken, setTaken] = useState<Map<string, string> | null>(null);
@@ -232,16 +237,21 @@ function BookmarksTab() {
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [progress, setProgress] = useState<string | null>(null);
 
-  const mine = useMemo(() => bookmarks.filter((b) => known.get(b.seriesKey) && known.get(b.seriesKey)!.source !== 'external'), [bookmarks, known]);
+  const mine = useMemo(() => bookmarks.filter((b) => known.has(b.seriesKey) && canShare(known.get(b.seriesKey)!)), [bookmarks, known]);
   const seriesKeys = [...new Set(mine.map((b) => b.seriesKey))].join(',');
 
   const load = useCallback(() => {
     const series = [...new Set(mine.map((b) => b.seriesKey))].map((k) => known.get(k)!);
-    Promise.all([mySuggestions(), mapLimit(series, 4, async (s) => ({ s, items: await fetchCommunityBookmarks(s) }))])
-      .then(([suggested, community]) => {
+    Promise.all([mySuggestions(), mapLimit(series, 4, async (s) => ({ s, items: sharedMarks(s, await fetchTitleInfo(s), find(s.key)?.bookmarks, custom) }))])
+      .then(([suggested, shown]) => {
         const map = new Map<string, string>();
-        for (const s of series) for (const b of find(s.key)?.bookmarks ?? []) map.set(spot(s.key, b.chapterId, b.page ?? 1), 'On the title (author)');
-        for (const { s, items } of community) for (const b of items) map.set(spot(s.key, b.chapterId, b.page), 'On the title (community)');
+        for (const { s, items } of shown) {
+          for (const b of items) {
+            // Imported bookmarks name a chapter number, not a page, so they don't stand in for one of yours.
+            if (b.chapterId === null) continue;
+            map.set(spot(s.key, b.chapterId, b.page), `On the title (${b.kind === 'author' ? 'author' : 'community'})`);
+          }
+        }
         for (const g of suggested) {
           const key = `${g.source}:${g.seriesId}`;
           if (!map.has(spot(key, g.chapterId, g.page))) {

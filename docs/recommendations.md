@@ -1,9 +1,17 @@
-# Recommendations file
+# Recommendations
 
-Home is built from one JSON file. The app fetches it from `DEFAULT_RECS_URL` in `src/lib/recs.tsx`
-(`https://manhwa-reader.top/recommendations.json`) on launch and on pull-to-refresh, and caches the last
-good copy. A different link can be pasted in **Settings → Author recommendations**. If nothing has been fetched yet
-it falls back to `src/data/recommendations.json`, which doubles as a sample of every field: copy it, replace the
+Since 2.10 the author's picks and chapter bookmarks live in the website's database. Home fetches the list from
+`DEFAULT_RECS_URL` in `src/lib/recs.tsx` (`/api/v1/recommendations`) on launch and on pull-to-refresh, and caches the last
+good copy. Opening a title fetches its pick and bookmarks (`/api/v1/titles`, `src/lib/titleInfo.ts`) while its chapters
+load from the source; the last 60 titles are kept for reading offline.
+
+Apps before 2.10 read `https://manhwa-reader.top/recommendations.json`, which still works but is frozen: new picks and
+bookmarks are not added to it.
+
+## Using your own file
+
+A link to a file in the format below can be pasted in **Settings → Author recommendations**; its bookmarks are then
+used in place of the author's. If nothing has been fetched yet the app falls back to `src/data/recommendations.json`, which doubles as a sample of every field: copy it, replace the
 `SAMPLE` entries with real ones, and upload it to the URL above.
 
 ```json

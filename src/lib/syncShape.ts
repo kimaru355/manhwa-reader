@@ -1,3 +1,4 @@
+import { isImportedKey } from './imported.ts';
 import type { Bookmark, Series } from './types';
 
 /**
@@ -50,6 +51,8 @@ export function sendableBookmark(b: Bookmark): boolean {
     !!b &&
     text(b.id, MAX.bookmarkId) &&
     text(b.seriesKey, MAX.key) &&
+    // Titles made from the reader's own files stay on the phone, and so do the bookmarks in them.
+    !isImportedKey(b.seriesKey) &&
     text(b.chapterId, MAX.chapterId) &&
     typeof b.chapterName === 'string' &&
     typeof b.note === 'string' &&

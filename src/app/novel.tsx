@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { router, useLocalSearchParams } from 'expo-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { markRead } from '../lib/updatesStore';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
@@ -9,19 +9,22 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { EmptyState } from '../components/EmptyState';
 import { readDownloadedText, useDownloads } from '../lib/downloads';
-import { friendly, toastError } from '../lib/errors';
+import { friendly, FriendlyError, toastError } from '../lib/errors';
 import { useLibrary } from '../lib/library';
 import { ChapterListSheet } from '../components/ChapterListSheet';
 import { Comments } from '../components/Comments';
 import { ReadAloudBar } from '../components/ReadAloudBar';
 import { parseRef, useChapters } from '../lib/series';
-import { getSource } from '../lib/sources';
+import { getSource, isTextTitle } from '../lib/sources';
 import { useTheme } from '../lib/theme';
 import { useReadAloud } from '../lib/useReadAloud';
 
 const SIZE_KEY = 'novelFontSize1';
 const MIN = 14;
 const MAX = 30;
+/** Paragraphs drawn at once, and added each time until the chapter is complete: a long one still opens right away. */
+const FIRST_DRAWN = 50;
+const DRAW_STEP = 100;
 
 /** Reads a novel chapter as text, with previous/next chapter, a text size setting and read aloud. */
 export default function Novel() {
@@ -34,6 +37,7 @@ export default function Novel() {
   const { getChapter } = useDownloads();
   const [chapterId, setChapterId] = useState(params.ch ?? '');
   const [paras, setParas] = useState<string[] | null>(null);
+  const [drawn, setDrawn] = useState(FIRST_DRAWN);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [size, setSize] = useState(18);
@@ -101,6 +105,23 @@ export default function Novel() {
       .catch(() => {});
   }, []);
 
+  // The rest of a long chapter is added a part at a time, so the screen keeps responding meanwhile.
+  const complete = !!paras && drawn >= paras.length;
+  useEffect(() => {
+    if (!paras || complete) return;
+    const timer = setTimeout(() => setDrawn((n) => n + DRAW_STEP), 30);
+    return () => clearTimeout(timer);
+  }, [paras, drawn, complete]);
+
+  const setBox = useCallback((i: number, y: number, h: number) => {
+    paraBox.current[i] = { y, h };
+  }, []);
+  const playFrom = useRef(aloud.play);
+  useEffect(() => {
+    playFrom.current = aloud.play;
+  });
+  const playPara = useCallback((i: number) => playFrom.current(i), []);
+
   const resize = (delta: number) =>
     setSize((s) => {
       const n = Math.min(MAX, Math.max(MIN, s + delta));
@@ -110,19 +131,21 @@ export default function Novel() {
 
   useEffect(() => {
     const source = series ? getSource(series.source) : undefined;
-    if (!series || !source?.text || !chapter) return;
-    const text = source.text;
+    if (!series || !isTextTitle(series) || !chapter) return;
+    const text = source?.text;
     let alive = true;
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setParas(null);
     setError(null);
     // A downloaded chapter is read from the phone; if its copy can't be read, it is fetched online.
     const saved = getChapter(series.key, chapter.id);
-    const online = () => text(series, chapter);
+    const online = (e?: unknown) =>
+      text ? text(series, chapter) : Promise.reject(e ?? new FriendlyError("This chapter's file is no longer on this phone."));
     (saved ? readDownloadedText(series.key, saved).catch(online) : online())
       .then((p) => {
         if (!alive) return;
         paraBox.current = [];
+        setDrawn(FIRST_DRAWN);
         setParas(p);
         scroll.current?.scrollTo({ y: 0, animated: false });
         saveProgress({ series, chapterId: chapter.id, chapterName: chapter.name, page: 1, total: 1 });
@@ -141,6 +164,10 @@ export default function Novel() {
   }, [series?.key, chapter?.id, attempt]);
 
   if (!series) return <EmptyState icon="alert-circle-outline" title="Couldn't open this novel" />;
+
+  // Pages of a PDF without usable text (pictures, scans) can still be looked at.
+  const inPdf = !!chapter && !!getChapter(series.key, chapter.id)?.pdf;
+  const openPages = () => chapter && router.replace({ pathname: '/reader', params: { ref: JSON.stringify(series), ch: chapter.id } });
 
   const go = (delta: number) => {
     const next = chapters[index + delta];
@@ -187,7 +214,9 @@ export default function Novel() {
         </Pressable>
       </View>
 
-      {error ? (
+      {error && inPdf ? (
+        <EmptyState icon="document-text-outline" title="Couldn't show this chapter as text" message={error} action="Open as pages" onAction={openPages} />
+      ) : error ? (
         <EmptyState icon="cloud-offline-outline" title="Couldn't load this chapter" message={error} action="Try again" onAction={() => setAttempt((n) => n + 1)} />
       ) : missing ? (
         <EmptyState
@@ -214,35 +243,27 @@ export default function Novel() {
             viewH.current = e.nativeEvent.layout.height;
           }}
         >
-          {paras.map((p, i) => (
-            <Text
-              key={i}
-              selectable
-              onLayout={(e) => {
-                paraBox.current[i] = { y: e.nativeEvent.layout.y, h: e.nativeEvent.layout.height };
-              }}
-              // While read aloud is open, tapping a paragraph reads from there.
-              onPress={aloudOpen ? () => aloud.play(i) : undefined}
-              style={[
-                styles.para,
-                { color: t.text, fontSize: size, lineHeight: size * 1.6, marginBottom: size * 0.9 },
-                aloudOpen && aloud.para === i && { backgroundColor: t.card },
-              ]}
-            >
-              {aloudOpen && aloud.para === i && aloud.range ? (
-                <>
-                  {p.slice(0, aloud.range.start)}
-                  {/* The sentence being read. */}
-                  <Text style={{ backgroundColor: `${t.accent}40`, color: t.text }}>{p.slice(aloud.range.start, aloud.range.end)}</Text>
-                  {p.slice(aloud.range.end)}
-                </>
-              ) : (
-                p
-              )}
-            </Text>
-          ))}
-          {nav}
-          {series && chapter ? (
+          {paras.slice(0, drawn).map((p, i) => {
+            const reading = aloudOpen && aloud.para === i;
+            return (
+              <Para
+                key={i}
+                index={i}
+                text={p}
+                size={size}
+                color={t.text}
+                highlight={reading ? t.card : undefined}
+                accent={t.accent}
+                start={reading ? aloud.range?.start : undefined}
+                end={reading ? aloud.range?.end : undefined}
+                onBox={setBox}
+                // While read aloud is open, tapping a paragraph reads from there.
+                onPlay={aloudOpen ? playPara : undefined}
+              />
+            );
+          })}
+          {complete ? nav : <ActivityIndicator color={t.accent} />}
+          {complete && chapter && getSource(series.source) ? (
             <Comments source={series.source} seriesId={series.id} chapterId={chapter.id} title="Chapter comments" />
           ) : null}
         </KeyboardAwareScrollView>
@@ -311,6 +332,43 @@ export default function Novel() {
     </View>
   );
 }
+
+type ParaProps = {
+  index: number;
+  text: string;
+  size: number;
+  color: string;
+  accent: string;
+  /** Background while this paragraph is read aloud; `start` to `end` is the sentence being read. */
+  highlight?: string;
+  start?: number;
+  end?: number;
+  onBox: (index: number, y: number, h: number) => void;
+  onPlay?: (index: number) => void;
+};
+
+/** One paragraph. Only drawn again when something about it changes, not for every sentence read aloud. */
+const Para = memo(function Para({ index, text, size, color, accent, highlight, start, end, onBox, onPlay }: ParaProps) {
+  return (
+    <Text
+      selectable
+      onLayout={(e) => onBox(index, e.nativeEvent.layout.y, e.nativeEvent.layout.height)}
+      onPress={onPlay ? () => onPlay(index) : undefined}
+      style={[styles.para, { color, fontSize: size, lineHeight: size * 1.6, marginBottom: size * 0.9 }, highlight ? { backgroundColor: highlight } : undefined]}
+    >
+      {start !== undefined && end !== undefined ? (
+        <>
+          {text.slice(0, start)}
+          {/* The sentence being read. */}
+          <Text style={{ backgroundColor: `${accent}40`, color }}>{text.slice(start, end)}</Text>
+          {text.slice(end)}
+        </>
+      ) : (
+        text
+      )}
+    </Text>
+  );
+});
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },

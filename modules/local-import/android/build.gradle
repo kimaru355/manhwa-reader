@@ -1,0 +1,21 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'manhwareader.local'
+version = '1.0.0'
+
+android {
+  namespace "expo.modules.localimport"
+  defaultConfig {
+    versionCode 1
+    versionName "1.0.0"
+  }
+}
+
+dependencies {
+  // Android's own PdfRenderer can't read a PDF's chapter list. 2.x of this library is built with a newer Kotlin
+  // than this project uses.
+  implementation 'io.legere:pdfiumandroid:1.0.35'
+}

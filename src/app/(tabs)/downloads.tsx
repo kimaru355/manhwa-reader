@@ -1,15 +1,17 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useMemo } from 'react';
-import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useMemo, useState } from 'react';
+import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { AppUpdateCard } from '../../components/AppUpdateCard';
 import { Cover } from '../../components/Cover';
 import { EmptyState } from '../../components/EmptyState';
+import { ImportSheet } from '../../components/ImportSheet';
 import { SelectBar, SelectButton } from '../../components/SelectBar';
 import { SeriesGrid } from '../../components/SeriesGrid';
 import { useSelection } from '../../lib/useSelection';
 import { useAppUpdate } from '../../lib/appUpdate';
 import { useDownloads, type Job } from '../../lib/downloads';
+import { localImport } from '../../lib/localImport';
 import { openSeries } from '../../lib/series';
 import { getSource } from '../../lib/sources';
 import { useTheme } from '../../lib/theme';
@@ -19,7 +21,8 @@ type Group = { series: Series; jobs: Job[] };
 
 export default function Downloads() {
   const t = useTheme();
-  const { items, queue, started, start, stop, cancelSeries, removeSeries, moveSeries } = useDownloads();
+  const { items, queue, started, start, stop, cancelSeries, removeSeries, moveSeries, importing } = useDownloads();
+  const [importOpen, setImportOpen] = useState(false);
   const appUpdate = useAppUpdate();
   const sel = useSelection();
 
@@ -37,11 +40,22 @@ export default function Downloads() {
     <EmptyState
       icon="download-outline"
       title="Nothing downloaded"
-      message="Add chapters to download from a title's page, then start them here."
+      message={`Add chapters to download from a title's page, then start them here.${localImport ? ' You can also import your own folders and PDFs.' : ''}`}
+      action={localImport && !importing ? 'Import' : undefined}
+      onAction={() => setImportOpen(true)}
     />
   );
+  // Not there in builds without the import module, and off Android.
+  const importSheet = localImport ? <ImportSheet visible={importOpen} onClose={() => setImportOpen(false)} /> : null;
 
-  if (items.length === 0 && groups.length === 0 && !appUpdate) return empty;
+  if (items.length === 0 && groups.length === 0 && !appUpdate && !importing) {
+    return (
+      <View style={{ flex: 1 }}>
+        {empty}
+        {importSheet}
+      </View>
+    );
+  }
 
   const anyRunning = groups.some((g) => started.includes(g.series.key));
 
@@ -70,6 +84,23 @@ export default function Downloads() {
   const header = (
     <View style={styles.queue}>
       <AppUpdateCard />
+      {importing ? (
+        <View style={[styles.group, styles.importing, { backgroundColor: t.card }]}>
+          <ActivityIndicator color={t.accent} />
+          <View style={styles.groupText}>
+            <Text numberOfLines={1} style={[styles.groupTitle, { color: t.text }]}>
+              {importing.title}
+            </Text>
+            <Text style={{ color: t.sub, fontSize: 13 }}>
+              {!importing.total
+                ? 'Importing…'
+                : importing.bytes
+                  ? `Importing · ${Math.floor((importing.done / importing.total) * 100)}%`
+                  : `Importing · ${importing.done}/${importing.total} chapters`}
+            </Text>
+          </View>
+        </View>
+      ) : null}
       {groups.length ? (
         <View style={styles.queueHead}>
           <Text style={[styles.queueTitle, { color: t.text }]}>To download</Text>
@@ -146,12 +177,27 @@ export default function Downloads() {
         );
       })}
 
-      {items.length ? (
-        <View style={[styles.queueHead, { marginTop: groups.length || appUpdate ? 16 : 0 }]}>
-          {groups.length || appUpdate ? <Text style={[styles.queueTitle, { color: t.text }]}>Downloaded</Text> : <View />}
-          {!sel.on ? <SelectButton onPress={() => sel.start()} /> : null}
-        </View>
-      ) : null}
+      <View style={[styles.queueHead, { marginTop: groups.length || appUpdate || importing ? 16 : 0 }]}>
+        {items.length && (groups.length || appUpdate || importing) ? <Text style={[styles.queueTitle, { color: t.text }]}>Downloaded</Text> : <View />}
+        {!sel.on ? (
+          <View style={styles.headActions}>
+            {localImport ? (
+              <Pressable
+                hitSlop={8}
+                disabled={!!importing}
+                onPress={() => setImportOpen(true)}
+                style={[styles.importBtn, { opacity: importing ? 0.4 : 1 }]}
+                accessibilityRole="button"
+                accessibilityLabel="Import a folder or PDF"
+              >
+                <Ionicons name="enter-outline" size={17} color={t.accent} />
+                <Text style={{ color: t.accent, fontWeight: '600', fontSize: 13 }}>Import</Text>
+              </Pressable>
+            ) : null}
+            {items.length ? <SelectButton onPress={() => sel.start()} /> : null}
+          </View>
+        ) : null}
+      </View>
     </View>
   );
 
@@ -169,7 +215,7 @@ export default function Downloads() {
       <SeriesGrid
         data={items.map((i) => i.series)}
         header={header}
-        empty={groups.length ? undefined : empty}
+        empty={groups.length || importing ? undefined : empty}
         selection={sel}
         sub={(s) => {
           const n = items.find((i) => i.series.key === s.key)?.chapters.length ?? 0;
@@ -177,6 +223,7 @@ export default function Downloads() {
         }}
         onLongPress={(key) => sel.start(key)}
       />
+      {importSheet}
     </View>
   );
 }
@@ -187,6 +234,9 @@ const styles = StyleSheet.create({
   queueTitle: { fontSize: 17, fontWeight: '700' },
   bigBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 18 },
   group: { padding: 12, borderRadius: 12, gap: 8 },
+  importing: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  headActions: { flexDirection: 'row', alignItems: 'center', gap: 18 },
+  importBtn: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   groupTop: { flexDirection: 'row', gap: 12 },
   thumb: { width: 48, height: 66 },
   groupText: { flex: 1, gap: 2 },

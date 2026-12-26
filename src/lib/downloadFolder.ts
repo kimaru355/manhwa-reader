@@ -73,6 +73,12 @@ export async function folderUsable(dir: string) {
   }
 }
 
+/** The title's folder inside the download folder (made if needed). */
+export const seriesFolder = (root: string, series: Series) => childDir(root, seriesFolderName(series));
+
+/** Makes the folder for one chapter of a title that has just been added. */
+export const newChapterFolder = (seriesDir: string, chapter: Chapter) => SAF.makeDirectoryAsync(seriesDir, chapterFolderName(chapter));
+
 /**
  * Copies a chapter whose pages are all in `localDir` into the title's folder. Returns the folders' addresses
  * and the pages' addresses in reading order.
@@ -111,20 +117,21 @@ export async function saveCoverToFolder(root: string, series: Series, localFile:
   return { seriesDir, uri };
 }
 
-type ManifestChapter = Chapter & { files: string[]; ts: number; folder: string };
+/** `folder` is the chapter's folder, or empty when its file is right in the title's folder (a PDF with several chapters). */
+type ManifestChapter = Pick<DownloadedChapter, 'id' | 'name' | 'url' | 'files' | 'ts' | 'pdf'> & { folder: string };
 type Manifest = { app: 'manhwa-reader'; kind: 'downloads'; version: 1; series: Series; cover?: string; chapters: ManifestChapter[] };
 
 /** Writes (or replaces) the description of a title's downloads in its folder. */
 export async function writeManifest(item: DownloadedSeries) {
   if (!item.dir) return;
-  const inFolder = item.chapters.filter((c) => c.dir && c.uris);
+  const inFolder = item.chapters.filter((c) => c.uris && (c.dir || c.pdf?.shared));
   const manifest: Manifest = {
     app: 'manhwa-reader',
     kind: 'downloads',
     version: 1,
     series: item.series,
     ...(item.cover?.startsWith('content:') ? { cover: nameFromUri(item.cover) } : {}),
-    chapters: inFolder.map(({ dir, uris, ...c }) => ({ ...c, folder: nameFromUri(dir!) })),
+    chapters: inFolder.map(({ dir, uris, ...c }) => ({ ...c, folder: dir ? nameFromUri(dir) : '' })),
   };
   const kids = await children(item.dir);
   // Rewriting a file in place can leave the end of a longer old version behind, so it is replaced instead.
@@ -147,7 +154,9 @@ function parseManifest(text: string): Manifest | null {
         typeof (c as ManifestChapter).name === 'string' &&
         typeof (c as ManifestChapter).folder === 'string' &&
         Array.isArray((c as ManifestChapter).files) &&
-        (c as ManifestChapter).files.every((f) => typeof f === 'string'),
+        (c as ManifestChapter).files.every((f) => typeof f === 'string') &&
+        ((c as ManifestChapter).pdf === undefined ||
+          (Number.isInteger((c as ManifestChapter).pdf?.from) && Number.isInteger((c as ManifestChapter).pdf?.count))),
     );
     return { app: 'manhwa-reader', kind: 'downloads', version: 1, series, cover: typeof o.cover === 'string' ? o.cover : undefined, chapters };
   } catch {
@@ -167,12 +176,12 @@ export async function scanFolder(root: string): Promise<DownloadedSeries[]> {
       if (!m) continue;
       const chapters: DownloadedChapter[] = [];
       for (const { folder, ...c } of m.chapters) {
-        const dir = kids.get(folder);
-        if (!dir) continue;
-        const pages = await children(dir).catch(() => new Map<string, string>());
+        const dir = folder ? kids.get(folder) : undefined;
+        if (folder ? !dir : !c.pdf?.shared) continue;
+        const pages = dir ? await children(dir).catch(() => new Map<string, string>()) : kids;
         const uris = c.files.map((f) => pages.get(f));
         // A chapter missing pages is left out; it can be downloaded again.
-        if (uris.every(Boolean)) chapters.push({ ...c, ts: typeof c.ts === 'number' ? c.ts : Date.now(), dir, uris: uris as string[] });
+        if (uris.every(Boolean)) chapters.push({ ...c, ts: typeof c.ts === 'number' ? c.ts : Date.now(), ...(dir ? { dir } : {}), uris: uris as string[] });
       }
       if (chapters.length) {
         out.push({ series: m.series, dir: seriesDir, cover: m.cover ? kids.get(m.cover) : undefined, chapters });
