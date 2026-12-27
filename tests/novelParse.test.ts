@@ -7,6 +7,11 @@ import {
   nfChapterPages,
   nfHasNext,
   nfNovels,
+  rnfChapter,
+  rnfChapters,
+  rnfHasNext,
+  rnfNovelId,
+  rnfNovels,
   seBooks,
   seChapter,
   seHasNext,
@@ -101,4 +106,36 @@ test('Standard Ebooks: chapter text, a whole page or one section of it', () => {
     <section id="note"><p>Inner.</p></section></section><section id="chapter-2-2"><h3>II</h3><p>Two.</p></section></section></main>`;
   assert.deepEqual(seChapter(book, 'book-2#chapter-2-1'), ['Chapter I', 'One.', 'Inner.']);
   assert.deepEqual(seChapter(book, 'book-2#missing'), []);
+});
+
+test('ReadNovelFull: novels from a browse page (with sharper covers), and whether there is another', () => {
+  const page = `<div class="row"><div><img src="https://img.readnovelfull.com/thumb/t-80x113/the-long-road-16.jpg" class="cover" alt="The Long Road"></div>
+    <div><h3 class="novel-title"><a href="/the-long-road-v1.html"
+      title="The Long Road">The Long Road</a></h3></div></div>
+    <div class="row"><img src="" class="cover" alt=""><h3 class="novel-title"><a href="/sea-and-sky.html" title="Sea &amp; Sky">Sea &amp; Sky</a></h3></div>`;
+  assert.deepEqual(rnfNovels(page), [
+    { id: 'the-long-road-v1', title: 'The Long Road', cover: 'https://img.readnovelfull.com/thumb/t-300x439/the-long-road-16.jpg' },
+    { id: 'sea-and-sky', title: 'Sea & Sky', cover: undefined },
+  ]);
+  assert.equal(rnfHasNext('<li class="next"><a href="/novel-list/most-popular-novel?page=3" data-page="2">&gt;</a></li>'), true);
+  assert.equal(rnfHasNext('<li class="next disabled"><span>&gt;</span></li>'), false);
+});
+
+test('ReadNovelFull: chapters keep their whole path (with ~ for /), which may not start with the novel id', () => {
+  assert.equal(rnfNovelId('<div id="rating" data-novel-id="1193">'), '1193');
+  assert.equal(rnfNovelId('<p>nothing</p>'), undefined);
+  const list = `<ul class="list-chapter"><li><a href="/the-long-road/chapter-1-dawn.html" title="Chapter 1 - Dawn"> <span>x</span></a></li>
+    <li><a href="/the-long-road/chapter-2.html" title="Chapter 2: Noon &amp; Dusk"></a></li>
+    <li><a href="/the-long-road/chapter-2.html" title="Chapter 2 again"></a></li></ul>`;
+  assert.deepEqual(rnfChapters(list), [
+    { id: 'the-long-road~chapter-1-dawn', name: 'Chapter 1 - Dawn' },
+    { id: 'the-long-road~chapter-2', name: 'Chapter 2: Noon & Dusk' },
+  ]);
+});
+
+test('ReadNovelFull: chapter text is what is in the content block', () => {
+  const html = `<hr class="chr-end"><div id="chr-content" class="chr-c"><p>
+    First line.</p><div class="ads"></div><p>Second &ldquo;line&rdquo;.</p><p>&nbsp;</p></div><hr class="chr-end"><p class="x">Footer</p>`;
+  assert.deepEqual(rnfChapter(html), ['First line.', 'Second “line”.']);
+  assert.deepEqual(rnfChapter('<p>no content block</p>'), []);
 });

@@ -1,3 +1,4 @@
+import { withDeadline } from '../abort';
 import { fetchSucceeded, FriendlyError, friendly } from '../errors';
 
 export const UA =
@@ -5,24 +6,23 @@ export const UA =
 
 const TIMEOUT_MS = 20_000;
 
-async function get(url: string, headers?: Record<string, string>) {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
+/** The time limit includes reading the body: a response is handed over once its headers are in, and can still stall. */
+async function get<T>(url: string, headers: Record<string, string> | undefined, read: (res: Response) => Promise<T>): Promise<T> {
   try {
-    const res = await fetch(url, { headers: { 'User-Agent': UA, Accept: '*/*', ...headers }, signal: ctrl.signal });
-    if (!res.ok) throw new Error(`answered ${res.status}`);
+    const body = await withDeadline(TIMEOUT_MS, async (signal) => {
+      const res = await fetch(url, { headers: { 'User-Agent': UA, Accept: '*/*', ...headers }, signal });
+      if (!res.ok) throw new Error(`answered ${res.status}`);
+      return read(res);
+    });
     fetchSucceeded();
-    return res;
+    return body;
   } catch (e) {
     throw new FriendlyError(friendly(e));
-  } finally {
-    clearTimeout(timer);
   }
 }
 
-export const getText = async (url: string, headers?: Record<string, string>) => (await get(url, headers)).text();
-export const getJson = async <T>(url: string, headers?: Record<string, string>) =>
-  (await get(url, headers)).json() as Promise<T>;
+export const getText = (url: string, headers?: Record<string, string>) => get(url, headers, (res) => res.text());
+export const getJson = <T>(url: string, headers?: Record<string, string>) => get(url, headers, (res) => res.json() as Promise<T>);
 
 export function qs(params: (readonly [string, string | number])[]): string {
   return params.map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`).join('&');

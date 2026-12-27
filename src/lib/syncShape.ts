@@ -6,9 +6,12 @@ import type { Bookmark, Series } from './types';
  * item in it breaks a rule, so anything that would be refused is kept out of the upload and stays on this
  * phone only; otherwise a single odd title would stop every later sync.
  *
+ * A source added here must be on the deployed website first: release the app only after that. (`readnovelfull` was
+ * added to both in December 2026.)
+ *
  * Plain data and pure functions, so the rules can be tested.
  */
-const SERVER_SOURCES = ['mangadex', 'mangapill', 'mangaread', 'mangakatana', 'webtoons', 'hentai20', 'novelfull', 'novelbin', 'novelfire', 'standardebooks', 'external'];
+const SERVER_SOURCES = ['mangadex', 'mangapill', 'mangaread', 'mangakatana', 'webtoons', 'hentai20', 'novelfull', 'readnovelfull', 'novelbin', 'novelfire', 'standardebooks', 'external'];
 const SERVER_CATEGORIES = ['manga', 'manhwa', 'interesting', 'novel'];
 
 const MAX = { key: 300, id: 200, title: 300, url: 2000, bookmarkId: 64, chapterId: 300, chapterName: 300, note: 200 };

@@ -36,26 +36,38 @@ const FILE_TIMEOUT_MS = 45_000;
 /**
  * Downloads `url` to `dest`. The bytes go to `dest.part` first and are moved into place only after a complete
  * 200 response, so a file at `dest` is always whole: a download cut off by a crash, a kill or a timeout
- * leaves only a `.part` file, which the next attempt overwrites.
+ * leaves only a `.part` file, which the next attempt overwrites. `signal` cancels it.
  */
-export async function downloadFile(url: string, dest: string, headers: Record<string, string>) {
+export async function downloadFile(
+  url: string,
+  dest: string,
+  headers: Record<string, string>,
+  { attempts = 3, timeoutMs = FILE_TIMEOUT_MS, signal }: { attempts?: number; timeoutMs?: number; signal?: AbortSignal } = {},
+) {
   if (await exists(dest)) return;
   // The download refuses to start unless the destination folder is already there ("Directory ... doesn't exist"),
   // and the reader's cache folder for a chapter opened for the first time isn't, so every caller gets it made here.
   await FS.makeDirectoryAsync(dest.slice(0, dest.lastIndexOf('/') + 1), { intermediates: true }).catch(() => {});
   const part = `${dest}.part`;
   let last: unknown;
-  for (let attempt = 0; attempt < 3; attempt++) {
+  const cancelled = () => {
+    if (signal?.aborted) throw new Error('Cancelled');
+  };
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    await FS.deleteAsync(part, { idempotent: true }).catch(() => {});
+    cancelled();
     try {
-      await FS.deleteAsync(part, { idempotent: true }).catch(() => {});
       // A stalled connection never errors on its own, so each file gets a time limit and is cancelled.
       const dl = FS.createDownloadResumable(url, part, { headers });
-      const timer = setTimeout(() => dl.cancelAsync().catch(() => {}), FILE_TIMEOUT_MS);
+      const cancel = () => void dl.cancelAsync().catch(() => {});
+      const timer = setTimeout(cancel, timeoutMs);
+      signal?.addEventListener('abort', cancel);
       let res;
       try {
         res = await dl.downloadAsync();
       } finally {
         clearTimeout(timer);
+        signal?.removeEventListener('abort', cancel);
       }
       if (!res) throw new Error('Image request timed out');
       if (res.status === 200 && (await exists(part))) {
@@ -67,9 +79,10 @@ export async function downloadFile(url: string, dest: string, headers: Record<st
     } catch (e) {
       last = e;
     }
-    await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+    if (attempt < attempts - 1 && !signal?.aborted) await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
   }
   await FS.deleteAsync(part, { idempotent: true }).catch(() => {});
+  cancelled();
   throw new FriendlyError(friendly(last));
 }
 
@@ -85,15 +98,14 @@ export async function fetchPages(
   dir: string,
   headers: Record<string, string>,
   onProgress?: (done: number, total: number) => void,
-  shouldStop?: () => boolean,
+  signal?: AbortSignal,
 ): Promise<string[]> {
   await FS.makeDirectoryAsync(dir, { intermediates: true }).catch(() => {});
   const names = urls.map(pageName);
   let done = 0;
   onProgress?.(0, urls.length);
   await mapLimit(urls, 4, async (url, i) => {
-    if (shouldStop?.()) throw new Error('Cancelled');
-    await downloadFile(url, `${dir}${names[i]}`, headers);
+    await downloadFile(url, `${dir}${names[i]}`, headers, { signal });
     onProgress?.(++done, urls.length);
   });
   return names;

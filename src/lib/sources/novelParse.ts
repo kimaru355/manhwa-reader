@@ -1,5 +1,5 @@
 /**
- * Reading the pages of the Novel Fire and Standard Ebooks novel sources. Pure functions over HTML, so the node
+ * Reading the pages of the ReadNovelFull, Novel Fire and Standard Ebooks novel sources. Pure functions over HTML, so the node
  * tests run them against sample pages; the sources do the fetching.
  */
 import { decodeHtml } from './html.ts';
@@ -14,6 +14,50 @@ const text = (html: string) => decodeHtml(html.replace(/<br\s*\/?>/gi, ' ').repl
 /** The paragraphs in an HTML fragment, without empty ones. */
 function paragraphs(html: string): string[] {
   return [...html.matchAll(/<p(?:\s[^>]*)?>([\s\S]*?)<\/p>/g)].map((m) => text(m[1])).filter(Boolean);
+}
+
+// --- ReadNovelFull ------------------------------------------------------------------------------------------
+
+export const READNOVELFULL = 'https://readnovelfull.com';
+
+/** Novels on a browse or search page. */
+export function rnfNovels(html: string): Listed[] {
+  const re = /<img src="([^"]*)" class="cover"[\s\S]*?<h3 class="novel-title">\s*<a href="\/([^"/]+)\.html"[^>]*>([^<]+)<\/a>/g;
+  return [...html.matchAll(re)].map(([, img, id, title]) => ({
+    id,
+    title: text(title),
+    // Lists show a tiny cover; the same address with the novel page's size has a sharp one.
+    cover: img ? decodeHtml(img).replace('/t-80x113/', '/t-300x439/') : undefined,
+  }));
+}
+
+export const rnfHasNext = (html: string) => /<li class="next">\s*<a /.test(html);
+
+/** The number the site knows a novel by, from the novel's page. */
+export const rnfNovelId = (html: string) => html.match(/data-novel-id="(\d+)"/)?.[1];
+
+/**
+ * Every chapter of a novel, oldest first. The id is the chapter's whole path with `~` for `/`
+ * ("the-novel~chapter-1"), because its first part isn't always the novel's own id.
+ */
+export function rnfChapters(html: string): ListedChapter[] {
+  const seen = new Set<string>();
+  const out: ListedChapter[] = [];
+  for (const [, path, name] of html.matchAll(/<a href="\/([^"/]+\/[^"/]+)\.html" title="([^"]*)"/g)) {
+    const id = path.replace('/', '~');
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push({ id, name: text(name) || id });
+  }
+  return out;
+}
+
+/** A chapter's path on the site, from its id. */
+export const rnfPath = (id: string) => id.split('~').map(encodeURIComponent).join('/');
+
+export function rnfChapter(html: string): string[] {
+  const at = html.indexOf('id="chr-content"');
+  return at < 0 ? [] : paragraphs(divAt(html, html.lastIndexOf('<div', at)));
 }
 
 // --- Novel Fire ---------------------------------------------------------------------------------------------

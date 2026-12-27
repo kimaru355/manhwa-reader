@@ -20,7 +20,7 @@ const KEYS = { url: 'recsUrl1', cache: 'recsCache2', oldCache: 'recsCache1' } as
 
 const CATEGORIES: Category[] = ['manga', 'manhwa', 'interesting', 'novel'];
 const TIERS: Tier[] = ['all-time', 'interesting', 'good', 'trial'];
-const SOURCES: SourceId[] = ['mangadex', 'mangapill', 'mangaread', 'mangakatana', 'webtoons', 'hentai20', 'novelbin', 'novelfire', 'standardebooks', 'external'];
+const SOURCES: SourceId[] = ['mangadex', 'mangapill', 'mangaread', 'mangakatana', 'webtoons', 'hentai20', 'novelbin', 'readnovelfull', 'novelfire', 'standardebooks', 'external'];
 
 export const TIER_LABEL: Record<Tier, string> = {
   'all-time': 'All-time',

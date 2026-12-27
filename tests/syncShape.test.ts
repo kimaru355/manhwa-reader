@@ -14,6 +14,10 @@ test('an ordinary title and bookmark can be sent', () => {
   assert.equal(sendableBookmark({ ...mark, updatedAt: 2000 }), true);
 });
 
+test('titles from every novel source can be sent', () => {
+  for (const source of ['novelbin', 'readnovelfull', 'novelfire', 'standardebooks'] as const) assert.equal(sendableSeries({ ...series, source }), true, source);
+});
+
 test('titles the server would refuse are held back', () => {
   assert.equal(sendableSeries({ ...series, id: 'x'.repeat(201) }), false);
   assert.equal(sendableSeries({ ...series, key: 'k'.repeat(301) }), false);

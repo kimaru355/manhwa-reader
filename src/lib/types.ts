@@ -12,7 +12,7 @@ export type Category = 'manga' | 'manhwa' | 'interesting' | 'novel';
  * Where chapters come from. `external` titles have no reader; they open their link in the browser. `imported` ones
  * were files the reader already had: they are only on this phone, and nothing about them is looked up or sent.
  */
-export type SourceId = 'mangadex' | 'mangapill' | 'mangaread' | 'mangakatana' | 'webtoons' | 'hentai20' | 'novelbin' | 'novelfire' | 'standardebooks' | 'external' | 'imported';
+export type SourceId = 'mangadex' | 'mangapill' | 'mangaread' | 'mangakatana' | 'webtoons' | 'hentai20' | 'novelbin' | 'readnovelfull' | 'novelfire' | 'standardebooks' | 'external' | 'imported';
 
 /** How strongly the author recommends a title. */
 export type Tier = 'all-time' | 'interesting' | 'good' | 'trial';

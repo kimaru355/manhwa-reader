@@ -4,7 +4,10 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 
 import { Alert, AppState } from 'react-native';
 
+import { abortable } from './abort';
 import { backgroundTimeUp, startBackground, stopBackground, updateBackground } from './background';
+import { findCover } from './coverLookup';
+import { CoverTries } from './covers';
 import {
   folderSupported,
   folderUsable,
@@ -32,6 +35,9 @@ const KEYS = { folder: 'downloadFolder1', importing: 'importing1' } as const;
 /** A downloaded novel chapter: its paragraphs as a JSON array of strings. */
 export const TEXT_FILE = 'text.json';
 const TEXT_PAUSE_MS = 400;
+/** A title's cover gets one short try; if it can't be had, the next is this much later at the earliest. */
+const COVER_TIMEOUT_MS = 15_000;
+const COVER_AGAIN_MS = 10 * 60_000;
 
 /** Where new downloads go: a folder the user picked, or the app's own storage (deleted on uninstall). */
 type FolderChoice = { mode: 'folder'; folder: Folder } | { mode: 'app' };
@@ -185,6 +191,9 @@ export function DownloadsProvider({ children }: { children: ReactNode }) {
   const startedRef = useRef(started);
   const running = useRef(false);
   const removed = useRef(new Set<string>());
+  /** The chapter downloading now, and what cuts it short. */
+  const current = useRef<{ k: string; seriesKey: string; ctrl: AbortController } | null>(null);
+  const coverTries = useRef(new CoverTries(COVER_AGAIN_MS));
   const [choice, setChoice] = useState<FolderChoice | null>(null);
   const choiceRef = useRef(choice);
   const [folderLost, setFolderLost] = useState(false);
@@ -260,25 +269,47 @@ export function DownloadsProvider({ children }: { children: ReactNode }) {
     [updateQueue],
   );
 
-  const saveCover = async (series: Series, folder: Folder | null) => {
-    // A cover already in the app's storage is moved into the folder along with the chapters.
-    const existing = itemsRef.current.find((i) => i.series.key === series.key)?.cover;
+  /** Cuts the running chapter short if it was taken off the list or its title was paused. */
+  const interrupt = useCallback(() => {
+    const c = current.current;
+    if (c && (removed.current.has(c.k) || !startedRef.current.includes(c.seriesKey))) c.ctrl.abort();
+  }, []);
+
+  /**
+   * Saves the cover of a title in the list that has none yet. Chapters never wait for this: a cover's host can be
+   * slow or gone, and when it was part of each chapter's download it held every one of them up for minutes.
+   */
+  const saveCover = async (series: Series) => {
+    const listed = () => itemsRef.current.find((i) => i.series.key === series.key);
     const url = coverOf(series);
-    if (existing || !url) return existing;
+    // A cover already in the app's storage is moved into the folder along with the chapters.
+    if (!url || !listed() || listed()?.cover || !coverTries.current.begin(series.key)) return;
+    const folder = folderOf();
+    const dir = folder ? `${STAGE}cover-${hash(series.key)}/` : seriesDir(series.key);
+    let ok = false;
     try {
-      const dir = folder ? `${STAGE}cover-${hash(series.key)}/` : seriesDir(series.key);
-      await FS.makeDirectoryAsync(dir, { intermediates: true }).catch(() => {});
-      const ext = url.split(/[?#]/)[0].match(/\.(jpe?g|png|webp)$/i)?.[1] ?? 'jpg';
-      const dest = `${dir}cover.${ext}`;
-      await downloadFile(url, dest, imageHeaders(series));
-      if (!folder) return dest;
-      try {
-        return (await saveCoverToFolder(folder.uri, series, dest)).uri;
-      } finally {
-        removeDir(dir);
-      }
+      const fetchFrom = async (from: string) => {
+        const dest = `${dir}cover.${from.split(/[?#]/)[0].match(/\.(jpe?g|png|webp)$/i)?.[1] ?? 'jpg'}`;
+        await downloadFile(from, dest, imageHeaders(series), { attempts: 1, timeoutMs: COVER_TIMEOUT_MS });
+        return dest;
+      };
+      const file = await fetchFrom(url).catch(async (e) => {
+        const other = await findCover(series);
+        if (!other) throw e;
+        return fetchFrom(other);
+      });
+      // Deleted meanwhile: nothing of it is put back.
+      if (listed()) {
+        const cover = folder ? (await saveCoverToFolder(folder.uri, series, file)).uri : file;
+        updateItem(series.key, (i) => ({ ...i, cover: i.cover ?? cover }));
+        if (listed()?.dir) refreshManifest(series.key);
+      } else if (!folder) removeDir(dir);
+      ok = true;
     } catch {
-      return undefined;
+      // The title shows its online cover, or its first letter.
+    } finally {
+      if (folder) removeDir(dir);
+      coverTries.current.end(series.key, ok);
     }
   };
 
@@ -287,8 +318,10 @@ export function DownloadsProvider({ children }: { children: ReactNode }) {
     const source = getSource(job.series.source);
     if (!source) return updateQueue((q) => q.filter((j) => keyOf(j) !== k));
     patch(k, { state: 'active', error: undefined });
-    // Stops at the next page when the title is paused or the chapter removed; files already saved are kept.
-    const shouldStop = () => removed.current.has(k) || !startedRef.current.includes(job.series.key);
+    // Fires when the title is paused or the chapter removed (see interrupt); files already saved are kept.
+    const ctrl = new AbortController();
+    const { signal } = ctrl;
+    current.current = { k, seriesKey: job.series.key, ctrl };
     try {
       // With a download folder, pages are gathered in the app's cache and copied over once they are all in.
       const folder = folderOf();
@@ -297,8 +330,7 @@ export function DownloadsProvider({ children }: { children: ReactNode }) {
       if (source.kind === 'text' && source.text) {
         // A novel chapter is one file holding its paragraphs.
         updateBackground(`${job.series.title} · ${job.chapter.name}`, 0, 1);
-        const paras = await source.text(job.series, job.chapter);
-        if (shouldStop()) throw new Error('Cancelled');
+        const paras = await abortable(source.text(job.series, job.chapter), signal);
         await FS.makeDirectoryAsync(dir, { intermediates: true }).catch(() => {});
         await FS.writeAsStringAsync(`${dir}${TEXT_FILE}`, JSON.stringify(paras));
         files = [TEXT_FILE];
@@ -306,13 +338,13 @@ export function DownloadsProvider({ children }: { children: ReactNode }) {
         // Hundreds of chapters back to back would get the reader's address blocked by the site for a while.
         await new Promise((r) => setTimeout(r, TEXT_PAUSE_MS));
       } else {
-        const urls = await source.pages(job.series, job.chapter);
-        if (shouldStop()) throw new Error('Cancelled');
+        const urls = await abortable(source.pages(job.series, job.chapter), signal);
         files = await fetchPages(urls, dir, source.imageHeaders, (done, total) => {
           patch(k, { done, total });
           updateBackground(`${job.series.title} · ${job.chapter.name} · ${done}/${total} pages`, done, total);
-        }, shouldStop);
+        }, signal);
       }
+      if (removed.current.has(k)) throw new Error('Cancelled');
       let saved: DownloadedChapter = { ...job.chapter, files, ts: Date.now() };
       let folderDir: string | undefined;
       if (folder) {
@@ -322,7 +354,6 @@ export function DownloadsProvider({ children }: { children: ReactNode }) {
         folderDir = res.seriesDir;
         removeDir(dir);
       }
-      const cover = await saveCover(job.series, folder);
       const list = itemsRef.current;
       const found = list.find((i) => i.series.key === job.series.key);
       commitItems(
@@ -331,27 +362,29 @@ export function DownloadsProvider({ children }: { children: ReactNode }) {
               i === found
                 ? {
                     ...i,
-                    cover: cover ?? i.cover,
                     dir: folderDir ?? i.dir,
                     chapters: [...i.chapters.filter((c) => c.id !== saved.id), saved],
                   }
                 : i,
             )
-          : [{ series: job.series, cover, ...(folderDir ? { dir: folderDir } : {}), chapters: [saved] }, ...list],
+          : [{ series: job.series, ...(folderDir ? { dir: folderDir } : {}), chapters: [saved] }, ...list],
       );
       if (folderDir) refreshManifest(job.series.key);
+      void saveCover(job.series);
       updateQueue((q) => q.filter((j) => keyOf(j) !== k));
     } catch (e) {
       if (removed.current.has(k)) {
         await removeDir(chapterDir(job.series.key, job.chapter.id, true));
         await removeDir(stageDir(job.series.key, job.chapter.id));
         updateQueue((q) => q.filter((j) => keyOf(j) !== k));
-      } else if (!startedRef.current.includes(job.series.key)) {
+      } else if (signal.aborted || !startedRef.current.includes(job.series.key)) {
+        // Paused (and maybe started again since): it goes back in line.
         patch(k, { state: 'queued' });
       } else {
         patch(k, { state: 'error', error: friendly(e) });
       }
     } finally {
+      current.current = null;
       removed.current.delete(k);
     }
   };
@@ -478,22 +511,27 @@ export function DownloadsProvider({ children }: { children: ReactNode }) {
   );
 
   const stop = useCallback(
-    (seriesKey?: string) => setStartedKeys((s) => (seriesKey ? s.filter((k) => k !== seriesKey) : [])),
-    [setStartedKeys],
+    (seriesKey?: string) => {
+      setStartedKeys((s) => (seriesKey ? s.filter((k) => k !== seriesKey) : []));
+      interrupt();
+    },
+    [interrupt, setStartedKeys],
   );
 
   const dropJob = useCallback(
     (k: string) => {
       const job = queueRef.current.find((j) => keyOf(j) === k);
       if (!job) return;
-      if (job.state === 'active') removed.current.add(k);
-      else {
+      if (job.state === 'active') {
+        removed.current.add(k);
+        interrupt();
+      } else {
         removeDir(chapterDir(job.series.key, job.chapter.id, true));
         removeDir(stageDir(job.series.key, job.chapter.id));
+        updateQueue((q) => q.filter((j) => keyOf(j) !== k));
       }
-      if (job.state !== 'active') updateQueue((q) => q.filter((j) => keyOf(j) !== k));
     },
-    [updateQueue],
+    [interrupt, updateQueue],
   );
 
   const cancel = useCallback((seriesKey: string, chapterId: string) => dropJob(jobKey(seriesKey, chapterId)), [dropJob]);
@@ -570,7 +608,7 @@ export function DownloadsProvider({ children }: { children: ReactNode }) {
       for (const job of queueRef.current) {
         const k = keyOf(job);
         if (!keys.has(k)) continue;
-        // A running chapter stops at its next page and removes itself.
+        // A running chapter is cut short and removes itself.
         if (job.state === 'active') removed.current.add(k);
         else {
           drop.add(k);
@@ -578,9 +616,10 @@ export function DownloadsProvider({ children }: { children: ReactNode }) {
           removeDir(stageDir(job.series.key, job.chapter.id));
         }
       }
+      interrupt();
       if (drop.size) updateQueue((q) => q.filter((j) => !drop.has(keyOf(j))));
     },
-    [updateQueue],
+    [interrupt, updateQueue],
   );
 
   const removeSeries = useCallback(
